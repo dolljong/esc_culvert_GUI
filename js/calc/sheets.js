@@ -23,7 +23,9 @@ import { Drawing, COLOR, fmtLen, fmtNum } from '../cad/drawing.js';
 import { drawSheetFrame, defaultTitleFields } from '../draw/titleBlock.js';
 import { drawTable, drawNoteBox, drawViewTitle } from '../draw/tableDraw.js';
 import { blocks, jointStations, sectionOf } from '../core/model.js';
-import { sectionGeom } from './sectionGeom.js';
+import { sectionGeom, haunchSize } from './sectionGeom.js';
+import { getDesign } from './design.js';
+import { foundRowOfBlock } from './foundType.js';
 import { getHorizontal } from './alignment.js';
 import { drawSection } from '../draw/sectionDraw.js';
 import { drawCulvertPlan, drawCenterLine, drawProfile } from '../draw/planDraw.js';
@@ -72,10 +74,10 @@ export function defaultCulvertDrawing() {
             show: {
                 section: true, plan: true, profile: true, expTop: true, expBottom: true, expWall: true, cjoint: true, column: true,
                 rail: true, cut: true, wingStart: true, wingEnd: true, wingPlan: true, wingSection: true, wingDrain: true, gutter: true, note: true,
-                approach: true, earth: true,
+                approach: true, earth: true, bracket: true,
             },
             page: 'all', blockN: 1, onePage: false, fillLine: true, fillDim: false, groundInfo: true,
-            scales: { base: 100, cjoint: 20, rail: 20, cut: 20, column: 20, wingSection: 100, wingDrain: 100, gutter: 30, approach: 50, expJoint: 20 },
+            scales: { base: 100, cjoint: 20, rail: 20, cut: 20, column: 20, wingSection: 100, wingDrain: 100, gutter: 30, approach: 50, expJoint: 20, bracket: 30 },
         },
         struct: {
             show: {
@@ -142,7 +144,7 @@ export const SETTINGS_UI = {
                 group: '도면 출력', items: [
                     ['check', 'show.section', '표준단면도'], ['check', 'show.plan', '평면도'], ['check', 'show.profile', '종단면도'],
                     ['check', 'show.expTop', '신축이음 상부상세'], ['check', 'show.expBottom', '신축이음 하부상세'], ['check', 'show.expWall', '신축이음 벽체상세'],
-                    ['check', 'show.cjoint', '시공이음 상세'], ['check', 'show.column', '기둥 단면상세'], ['check', 'show.rail', '난간벽 상세'], ['check', 'show.cut', '차수벽 상세'],
+                    ['check', 'show.cjoint', '시공이음 상세'], ['check', 'show.column', '기둥 단면상세'], ['check', 'show.rail', '난간벽 상세'], ['check', 'show.cut', '차수벽 상세'], ['check', 'show.bracket', '브래킷 상세'],
                     ['check', 'show.wingStart', '날개벽 시점 정면도'], ['check', 'show.wingEnd', '날개벽 종점 정면도'], ['check', 'show.wingPlan', '날개벽 평면도'],
                     ['check', 'show.wingSection', '날개벽 단면도'], ['check', 'show.wingDrain', '날개벽 배수상세도'], ['check', 'show.gutter', '측구2 상세'],
                     ['check', 'show.approach', '접속슬래브 상세'], ['check', 'show.earth', '토공 상세'], ['check', 'show.note', 'Note'],
@@ -152,7 +154,7 @@ export const SETTINGS_UI = {
             { group: '출력 옵션', items: [['check', 'onePage', '일반도 도면 한장에 출력'], ['check', 'fillLine', '옹벽단면도 성토라인 표시'], ['check', 'fillDim', '옹벽단면도 성토라인 치수'], ['check', 'groundInfo', '종단면도 지반정보 표시']] },
         ],
         grids: [
-            { head: ['설정항목', '스케일'], scale: true, rows: [['scales.base', '기본스케일'], ['scales.cjoint', '시공이음 상세'], ['scales.expJoint', '신축이음 상세'], ['scales.rail', '난간벽 상세'], ['scales.cut', '차수벽 상세'], ['scales.column', '기둥 단면상세'], ['scales.wingSection', '날개벽 단면'], ['scales.wingDrain', '날개벽 배수파이프상세'], ['scales.gutter', '측구2 상세'], ['scales.approach', '접속슬래브 상세']] },
+            { head: ['설정항목', '스케일'], scale: true, rows: [['scales.base', '기본스케일'], ['scales.cjoint', '시공이음 상세'], ['scales.expJoint', '신축이음 상세'], ['scales.rail', '난간벽 상세'], ['scales.cut', '차수벽 상세'], ['scales.column', '기둥 단면상세'], ['scales.wingSection', '날개벽 단면'], ['scales.wingDrain', '날개벽 배수파이프상세'], ['scales.gutter', '측구2 상세'], ['scales.approach', '접속슬래브 상세'], ['scales.bracket', '브래킷 상세']] },
             { head: ['설정항목', '설정값'], rows: [['blockN', '출력 BLOCK수', 'number']] },
         ],
     },
@@ -448,8 +450,50 @@ function profileView(p, c, Sg) {
 function sectionView(p, c, bi, s, title, opts = {}) {
     const d = vd(s);
     const b = blocks(c)[bi] || { sta0: c.startSta };
-    drawSection(d, c, bi, { alignment: p.alignment, alignName: p.alignment.name, sta: b.sta0, names: false, ...opts });
+    const { annot, ...dopt } = opts;
+    drawSection(d, c, bi, { alignment: p.alignment, alignName: p.alignment.name, sta: b.sta0, names: false, ...dopt });
+    if (annot) safe('단면 재료 표기', () => sectionAnnot(d, p, c, bi));
     return view(d, s, title);
+}
+
+/** 일반도 표준단면도 재료·부재 표기 (ACulvert 일반도: 구체 fck, 버림 fck, 잡석채움 H, 헌치 치수) */
+function sectionAnnot(d, p, c, bi) {
+    const g = sectionGeom(c, bi);
+    const env = getDesign(p).env;
+    const th = d.textHeight;
+    const st = { color: COLOR.GREEN, layer: 'TEXT' };
+    const fmt = (v) => (Math.round(+v * 10) / 10).toString();
+    // 구체: 상부(또는 하부) 슬래브 왼쪽 위 → 바깥 왼쪽으로
+    const yS = g.kind === 'U' ? g.LT / 2 : g.Htot - (g.UT || 0) / 2;
+    const xS = (g.WL || 0) + Math.min(800, (g.cells[0] ? g.cells[0].B : 1000) * 0.3);
+    d.leader([[xS, yS], [xS - th * 2, g.Htot + th * 3], [-th * 4, g.Htot + th * 3]], `구체 콘크리트 fck = ${fmt(env.fck)} MPa`, st);
+    // 버림콘크리트
+    if (g.lean) {
+        const xL = g.baseX0 - g.lean.w * 0.5;
+        const yL = -g.lean.t / 2;
+        d.leader([[xL, yL], [xL - th * 2, -g.lean.t - th * 3], [xL - th * 6, -g.lean.t - th * 3]], `버림콘크리트 fck = ${fmt(env.fckLean || 15)} MPa`, st);
+    }
+    // 잡석채움 (기초 형식이 잡석기초)
+    let fr = null;
+    try { fr = foundRowOfBlock(c, bi); } catch { fr = null; }
+    if (fr && /잡석/.test(fr.type || '') && n0(fr.rubble) > 0) {
+        const xR = g.baseX1 + (g.lean ? g.lean.w : 0) * 0.5;
+        const y0 = -(g.lean ? g.lean.t : 0);
+        d.leader([[xR, y0 - n0(fr.rubble) / 2], [xR + th * 2, y0 - n0(fr.rubble) - th * 2], [xR + th * 6, y0 - n0(fr.rubble) - th * 2]], `잡석채움 H=${Math.round(n0(fr.rubble))}mm`, st);
+    }
+    // 헌치 (첫 련 왼쪽 위/아래)
+    const cell = g.cells && g.cells[0];
+    const hs = cell && ((g.sec.haunch || [])[0] || {});
+    if (cell && hs) {
+        const tag = (k, x, y, dx, dy) => {
+            const z = haunchSize(hs[k]);
+            if (!(z.s > 0 && z.w > 0)) return;
+            const px = x + dx * z.s / 3, py = y + dy * z.w / 3;
+            d.leader([[px, py], [px + dx * th * 2.5, py + dy * th * 2.5], [px + dx * th * 5, py + dy * th * 2.5]], `헌치 ${Math.round(z.s)}X${Math.round(z.w)}`, st);
+        };
+        tag('UL', cell.x0, cell.y1, 1, -1);
+        tag('LL', cell.x0, cell.y0, 1, 1);
+    }
 }
 
 /** 서로 다른 단면의 블록 목록 [{ bi, list:[bi..] }] */
@@ -800,36 +844,14 @@ function tableBlock(rows, G, opts = {}) {
     if (!rows.length) return null;
     const d = new Drawing({ textHeight: PAPER_TH });
     const unitM = opts.unitM !== false;
-    const cols = [
-        { t: '기 호', w: 14 }, { t: '직 경', w: 13 }, { t: unitM ? '길 이\n(m)' : '길 이\n(mm)', w: 18, align: 'right' }, { t: '수 량\n(EA)', w: 15, align: 'right' },
-        { t: '총길이\n(m)', w: 20, align: 'right' }, { t: '단위중량\n(kg/m)', w: 18, align: 'right' }, { t: '총중량\n(kg)', w: 20, align: 'right' },
-    ];
-    // 직경 순으로 묶고(같은 직경 안은 원래 순서), 직경마다 소계 행. 직경별 집계표는 따로 만들지 않는다.
-    const di = (r) => { const k = DIAS.indexOf(normDia(r.dia)); return k < 0 ? 999 : k; };
-    const sorted = rows.map((r, i) => ({ r, i })).sort((a, b) => di(a.r) - di(b.r) || a.i - b.i).map(x => x.r);
-    const body = [];
-    const SUB = 3, TOT = 2;
-    let cur = null, sL = 0, sW = 0;
-    const flush = () => { if (cur != null) body.push({ cells: ['소 계', cur, '', '', sL.toFixed(3), '', sW.toFixed(1)], color: SUB }); };
-    for (const r of sorted) {
-        const k = normDia(r.dia) || r.dia;
-        if (k !== cur) { flush(); cur = k; sL = 0; sW = 0; }
-        const len = r.length / 1000 * n0(r.count);
-        sL += len; sW += r.weight || 0;
-        body.push([r.mark, r.dia, fmtM(r.length, unitM), fmtNum(r.count), len.toFixed(3), (r.unitMass || 0).toFixed(3), (r.weight || 0).toFixed(1)]);
-    }
-    flush();
-    // 총계: 마지막 장에만 (opts.summary = 이 구조도의 전체 행). 여러 장이면 직경별 전체 계를 먼저 쓴다.
-    if (opts.summary) {
-        const S = summarize(opts.summary);
-        if (opts.summary.length !== rows.length) {
-            for (const e of S.list) body.push({ cells: ['전체 계', e.dia, '', '', e.length.toFixed(3), '', e.net.toFixed(1)], color: SUB });
-        }
-        const L = S.list.reduce((a, e) => a + e.length, 0);
-        body.push({ cells: ['총 계', '', '', '', L.toFixed(3), '', S.net.toFixed(1)], color: TOT, bold: true });
-        body.push({ cells: ['할증포함', '', '', '', '', '(ton)', `${S.gross.toFixed(1)} (${(S.gross / 1000).toFixed(3)})`], color: TOT });
-    }
+    const k = DT.colScale || 1;
+    const cols = detailCols(unitM).map(c => ({ ...c, w: c.w / k }));
+    const body = detailTableBlocks(rows, unitM, !!opts.summary, opts.summary || null).flatMap(b => b.lines);
     drawTable(d, 0, 0, cols, body, { rowH: opts.rowH || 5.5, th: 2.2, shadow: G.tableShadow, title: opts.title });
+    if (opts.grade) {
+        const tW = cols.reduce((a, c) => a + c.w, 0);
+        d.text(tW, -2.2 * 2.6 + 2.2 * 0.8, `(${opts.grade})`, { color: 3, layer: 'TABLE-TEXT', h: 2.0, align: 'right', valign: 'bottom' });
+    }
     return view(d, 1, null, { fixed: true });
 }
 
@@ -864,7 +886,7 @@ function detailPage(p, c, S, meta, chunk, allRows, show) {
     const fr = drawSheetFrame(d, { size: G.size, title: meta.title, projectName: info.projectName, client: info.client, designer: info.designer, contractor: info.contractor, site: info.siteName, name1: c.name, number: meta.number, date: today(), fields: G.fields, dgk: G.dgk });
     const A = fr.area;
     const views = [];
-    if (show.table !== false) views.push(safe('재료표', () => tableBlock(chunk.rows, G, { title: '철 근 재 료 표', summary: chunk.last && show.summary !== false ? allRows : null, unitM: show.unitM })));
+    if (show.table !== false) views.push(safe('재료표', () => tableBlock(chunk.rows, G, { title: '철 근 재 료 표', summary: chunk.last && show.summary !== false ? allRows : null, unitM: show.unitM, grade: show.grade })));
     const tW = views[0] ? 124 : 0;
     const placed = [];
     if (views[0]) {
@@ -907,33 +929,49 @@ const DT = {
 
 function detailCols(unitM) {
     const k = DT.colScale;
+    // ACulvert 철근재료표: 기호, 직경, 길이, 개수, 총길이, 단위무게, 총무게(TON), 할증(%,TON)
     return [
-        { t: '기 호', w: 14 * k }, { t: '직 경', w: 13 * k }, { t: unitM ? '길 이\n(m)' : '길 이\n(mm)', w: 18 * k, align: 'right' }, { t: '수 량\n(EA)', w: 15 * k, align: 'right' },
-        { t: '총길이\n(m)', w: 20 * k, align: 'right' }, { t: '단위중량\n(kg/m)', w: 18 * k, align: 'right' }, { t: '총중량\n(kg)', w: 20 * k, align: 'right' },
+        { t: '기 호', w: 13 * k }, { t: '직 경', w: 11 * k }, { t: unitM ? '길 이\n(M)' : '길 이\n(MM)', w: 15 * k, align: 'right' }, { t: '개 수', w: 11 * k, align: 'right' },
+        { t: '총길이\n(M)', w: 17 * k, align: 'right' }, { t: '단위무게\n(KG/M)', w: 15 * k, align: 'right' }, { t: '총무게\n(TON)', w: 15 * k, align: 'right' },
+        { t: '할 증\n(%,TON)', w: 19 * k, align: 'right' },
     ];
 }
 
-/** 재료표 행을 직경 묶음으로: [{ dia, lines:[행...] }] (각 묶음 끝에 소계), 마지막에 총계 묶음 */
-function detailTableBlocks(rows, unitM, withTotal) {
+/** 할증 표기: 0.174(3%) */
+function wasteCell(net, gross) {
+    if (!(net > 0)) return '';
+    const pct = Math.round((gross / net - 1) * 100);
+    return `${(gross / 1000).toFixed(3)}(${pct}%)`;
+}
+
+/**
+ * 재료표 행을 직경 묶음으로: [{ dia, lines:[행...] }] (각 묶음 끝에 소계), 마지막에 총계 묶음.
+ * ACulvert 형식: 같은 직경이 이어지면 직경 칸에 ", 소계에 단위무게·총무게(TON)·할증, 총계에 총길이·총무게·할증.
+ * totalRows: 총계를 낼 전체 행 (여러 장으로 나뉜 재료표의 마지막 장), 없으면 rows
+ */
+function detailTableBlocks(rows, unitM, withTotal, totalRows = null) {
     const di = (r) => { const k = DIAS.indexOf(normDia(r.dia)); return k < 0 ? 999 : k; };
     const sorted = rows.map((r, i) => ({ r, i })).sort((a, b) => di(a.r) - di(b.r) || a.i - b.i).map(x => x.r);
     const blocks = [];
     let cur = null;
     for (const r of sorted) {
         const k = normDia(r.dia) || r.dia;
-        if (!cur || cur.dia !== k) { cur = { dia: k, lines: [], L: 0, W: 0 }; blocks.push(cur); }
+        if (!cur || cur.dia !== k) { cur = { dia: k, lines: [], L: 0, W: 0, WF: 0, um: r.unitMass || 0 }; blocks.push(cur); }
         const len = r.length / 1000 * n0(r.count);
-        cur.L += len; cur.W += r.weight || 0;
-        cur.lines.push([r.mark, r.dia, fmtM(r.length, unitM), fmtNum(r.count), len.toFixed(3), (r.unitMass || 0).toFixed(3), (r.weight || 0).toFixed(1)]);
+        cur.L += len; cur.W += r.weight || 0; cur.WF += r.weightF || r.weight || 0;
+        cur.lines.push([r.mark, cur.lines.length ? '"' : r.dia, fmtM(r.length, unitM), fmtNum(r.count), len.toFixed(3), '', '', '']);
     }
-    for (const b of blocks) b.lines.push({ cells: ['소 계', b.dia, '', '', b.L.toFixed(3), '', b.W.toFixed(1)], color: 3 });
-    if (withTotal && rows.length) {
-        const S = summarize(rows);
+    for (const b of blocks) b.lines.push({ cells: ['소   계', '', '', '', b.L.toFixed(3), (b.um || 0).toFixed(3), (b.W / 1000).toFixed(3), wasteCell(b.W, b.WF)], color: 3 });
+    const all = totalRows || rows;
+    if (withTotal && all.length) {
+        const S = summarize(all);
         const L = S.list.reduce((a, e) => a + e.length, 0);
-        blocks.push({ dia: '계', lines: [
-            { cells: ['총 계', '', '', '', L.toFixed(3), '', S.net.toFixed(1)], color: 2, bold: true },
-            { cells: ['할증포함', '', '', '', '', '(ton)', `${S.gross.toFixed(1)} (${(S.gross / 1000).toFixed(3)})`], color: 2 },
-        ] });
+        const lines = [];
+        if (totalRows && totalRows.length !== rows.length) {
+            for (const e of S.list) lines.push({ cells: ['전체 계', e.dia, '', '', e.length.toFixed(3), '', (e.net / 1000).toFixed(3), wasteCell(e.net, e.gross)], color: 3 });
+        }
+        lines.push({ cells: ['총   계', '', '', '', L.toFixed(3), '', (S.net / 1000).toFixed(3), (S.gross / 1000).toFixed(3)], color: 2, bold: true });
+        blocks.push({ dia: '계', lines });
     }
     return blocks;
 }
@@ -954,11 +992,15 @@ function splitTableColumns(blocks, H) {
     return cols;
 }
 
-function tableColumnDrawing(lines, G, unitM, first) {
+function tableColumnDrawing(lines, G, unitM, first, grade = '') {
     const d = new Drawing({ textHeight: DT.tableTh });
     const titleH = DT.tableTh * 2.6;
     // 이어지는 열은 제목 자리를 비워 머리글 높이를 맞춘다
     drawTable(d, 0, first ? 0 : -titleH, detailCols(unitM), lines, { rowH: DT.rowH, th: DT.tableTh, shadow: G.tableShadow, title: first ? '철 근 재 료 표' : null });
+    if (grade) {
+        const tW = detailCols(unitM).reduce((a, c) => a + c.w, 0);
+        d.text(tW, -titleH + DT.tableTh * 0.8, `(${grade})`, { color: 3, layer: 'TABLE-TEXT', h: DT.tableTh * 0.9, align: 'right', valign: 'bottom' });
+    }
     return d;
 }
 
@@ -980,7 +1022,7 @@ function planDetailPages(rows, G, show) {
     let tcols = [];
     if (show.table !== false) {
         const cols = splitTableColumns(detailTableBlocks(rows, unitM, show.summary !== false), A.h);
-        tcols = cols.map((lines, i) => tableColumnDrawing(lines, G, unitM, i === 0));
+        tcols = cols.map((lines, i) => tableColumnDrawing(lines, G, unitM, i === 0, show.grade || ''));
     }
     const tW = detailCols(unitM).reduce((s, c) => s + c.w, 0);
     // 철근상세 그림 (같은 모양 하나씩)
@@ -1422,7 +1464,7 @@ function dowelDetailView(a, s) {
     return view(d, s, '다웰바 상세도');
 }
 
-function approachBracketView(c, a, s, withDowel = true, ctx = null) {
+function approachBracketView(c, a, s, withDowel = true, ctx = null, title = '브래킷 및 다우웰바 상세') {
     const g = sectionGeom(c, 0);
     const sec = approachSection(c, a, g);
     const b = a.bracket || {};
@@ -1480,7 +1522,31 @@ function approachBracketView(c, a, s, withDowel = true, ctx = null) {
     d.dimV(sec.yBr - n0(b.bH2), sec.yBr, n0(b.bW), n0(b.bW) + th * 1.5);
     d.dimV(yBot(sec.x0), yTop(sec.x0), sec.x0, -th * 2.6);
     d.dimH(0, sec.x0, yTop(sec.x0), yTop(sec.x0) + th * 2.2);
-    return view(d, s, '브래킷 및 다우웰바 상세');
+    return view(d, s, title);
+}
+
+/** 본체 브래킷 상세 (일반도·구조도) — 형상이 같은 접속슬래브 브래킷은 하나로 (ACulvert 일반도(1)·구조도(1) '브래킷 상세 S=1:30') */
+function bodyBracketViews(p, c, s, rowsOf) {
+    if (!hasApproach(c)) return [];
+    const g = sectionGeom(c, 0);
+    const nbk = blocks(c).length;
+    const seen = new Map();
+    getApproach(c).list.forEach((a, i) => {
+        const tw = /우/.test(a.side || '') ? n0(g.WR) : n0(g.WL);
+        const k = JSON.stringify([a.bracket || {}, tw, rowsOf ? (a.rebar && a.rebar.bracket) || null : null]);
+        if (!seen.has(k)) seen.set(k, { a, i, list: [] });
+        seen.get(k).list.push(i + 1);
+    });
+    const many = seen.size > 1;
+    return [...seen.values()].map(({ a, i, list }) => safe('브래킷 상세', () => {
+        let ctx = null;
+        if (rowsOf) {
+            const bi = Math.max(0, Math.min(nbk - 1, ((a.s && a.s.ref) | 0) - 1));
+            const rows = rowsOf(bi).filter(r => r.cat === '접속슬래브' && String(r.desc || '').startsWith(`접속슬래브${i + 1}(`));
+            ctx = { p, i, rows };
+        }
+        return approachBracketView(c, a, s, false, ctx, `브래킷 상세${many ? ` (접속슬래브 ${list.join(',')})` : ''}`);
+    }));
 }
 
 // ── 시트 목록 ────────────────────────────────────────────────────────
@@ -1533,7 +1599,7 @@ export function listSheets(p, opts = {}) {
             if (Sg.show.section) {
                 for (const ds of distinctSections(c, bisForSection)) {
                     const lbl = distinctSections(c, blocks(c).map(b => b.index)).length > 1 ? ` (BLOCK${ds.list.map(b => b + 1).join(',')})` : '';
-                    vs.push(safe('표준단면도', () => sectionView(p, c, ds.bi, Sg.scales.base, `표준단면도${lbl}`)));
+                    vs.push(safe('표준단면도', () => sectionView(p, c, ds.bi, Sg.scales.base, `표준단면도${lbl}`, { annot: true })));
                 }
             }
             if (Sg.show.profile) vs.push(safe('종단면도', () => profileView(p, c, Sg)));
@@ -1550,6 +1616,7 @@ export function listSheets(p, opts = {}) {
             if (Sg.show.column) vs.push(safe('기둥', () => columnView(c, Sg)));
             if (Sg.show.rail) vs.push(safe('난간벽', () => railView(c, 'rail', Sg.scales.rail, '난간벽 상세')));
             if (Sg.show.cut) vs.push(safe('차수벽', () => railView(c, 'cut', Sg.scales.cut, '차수벽 상세')));
+            if (Sg.show.bracket !== false) vs.push(...bodyBracketViews(p, c, Sg.scales.bracket || 30, null));
             return vs;
         };
         const page2 = () => [...wingGeneralViews(p, c, Sg), ...approachGeneralViews(p, c, Sg), safe('토공', () => earthView(p, c, Sg))];
@@ -1565,7 +1632,7 @@ export function listSheets(p, opts = {}) {
             for (let i = 0; i < nb; i += per) {
                 const list = allB.slice(i, i + per);
                 gen.push(mkItem('일반도', `${nm} 일반도(${k++})`, (m) => composeSheet(p, c, S, m, [
-                    ...(Sg.show.section ? list.map(bi => safe('표준단면도', () => sectionView(p, c, bi, Sg.scales.base, `표준단면도 (BLOCK${bi + 1})`))) : []),
+                    ...(Sg.show.section ? list.map(bi => safe('표준단면도', () => sectionView(p, c, bi, Sg.scales.base, `표준단면도 (BLOCK${bi + 1})`, { annot: true }))) : []),
                     ...(i === 0 ? details() : []),
                 ])));
             }
@@ -1602,6 +1669,7 @@ export function listSheets(p, opts = {}) {
                 Ss.show.sfd ? safe('SFD', () => forceView(p, c, bi, 'SFD', Ss.scales.sfd)) : null,
                 Ss.show.rail ? safe('난간벽', () => railView(c, 'rail', Ss.scales.rail, '난간벽 상세')) : null,
                 Ss.show.cut ? safe('차수벽', () => railView(c, 'cut', Ss.scales.cut, '차수벽 상세')) : null,
+                ...(Ss.show.bracket && bi === 0 ? bodyBracketViews(p, c, Ss.scales.bracket || 30, rowsOf) : []),
                 Ss.show.note ? safe('노트', () => notes(p, c, G, 'struct')) : null,
             ])));
             // (2) 평면 배근도
@@ -1632,7 +1700,7 @@ export function listSheets(p, opts = {}) {
             // (4~) 철근상세 + 재료표
             if (Ss.show.shapes || Ss.show.table) {
                 const rows = rowsOf(bi).filter(r => BODY_CATS.includes(r.cat));
-                for (const pg of planDetailPages(rows, G, { ...Ss.show, unitM: Ss.unitM })) str.push(mkItem('구조도', T(), (m) => detailPlannedPage(p, c, S, m, pg)));
+                for (const pg of planDetailPages(rows, G, { ...Ss.show, unitM: Ss.unitM, grade: `SD${fyOfCat(p, '')}` })) str.push(mkItem('구조도', T(), (m) => detailPlannedPage(p, c, S, m, pg)));
             }
             // 기둥부 구조도
             const cws = safe('기둥', () => columnWalls(c, bi)) || [];
@@ -1640,7 +1708,7 @@ export function listSheets(p, opts = {}) {
                 const rows = rowsOf(bi).filter(r => r.cat === '보,기둥철근');
                 let kc = 1;
                 str.push(mkItem('구조도', `${lbl}기둥부 구조도 (${kc++})`, (m) => composeSheet(p, c, S, m, columnRebarViews(p, c, bi, Ss))));
-                for (const pg of planDetailPages(rows, G, { ...Ss.show, unitM: Ss.unitM })) str.push(mkItem('구조도', `${lbl}기둥부 구조도 (${kc++})`, (m) => detailPlannedPage(p, c, S, m, pg)));
+                for (const pg of planDetailPages(rows, G, { ...Ss.show, unitM: Ss.unitM, grade: `SD${fyOfCat(p, '')}` })) str.push(mkItem('구조도', `${lbl}기둥부 구조도 (${kc++})`, (m) => detailPlannedPage(p, c, S, m, pg)));
             }
         }
 
@@ -1659,9 +1727,9 @@ export function listSheets(p, opts = {}) {
                     Sw.show.secA ? safe('단면 A-A', () => integralSecAView(c, w.key, s)) : null,
                     Sw.show.secB ? safe('단면 B-B', () => integralSecBView(p, c, w.key, s)) : null,
                     Sw.show.shapes ? safe('철근상세', () => shapesBlock(chunks[0] ? chunks[0].rows : [], 3)) : null,
-                    Sw.show.table ? safe('재료표', () => tableBlock(chunks[0] ? chunks[0].rows : [], G, { title: '철 근 재 료 표', summary: chunks.length <= 1 ? sorted : null })) : null,
+                    Sw.show.table ? safe('재료표', () => tableBlock(chunks[0] ? chunks[0].rows : [], G, { title: '철 근 재 료 표', summary: chunks.length <= 1 ? sorted : null, grade: `SD${fyOfCat(p, '')}` })) : null,
                 ])));
-                chunks.slice(1).forEach((ch, j) => etc.push(mkItem('기타구조도', `${nmW}(${j + 2})`, (m) => detailPage(p, c, S, m, ch, sorted, { shapes: Sw.show.shapes, table: Sw.show.table }))));
+                chunks.slice(1).forEach((ch, j) => etc.push(mkItem('기타구조도', `${nmW}(${j + 2})`, (m) => detailPage(p, c, S, m, ch, sorted, { shapes: Sw.show.shapes, table: Sw.show.table, grade: `SD${fyOfCat(p, '')}` }))));
             } else {
                 let k = 1;
                 etc.push(mkItem('기타구조도', `${nmW}(${k++})`, (m) => composeSheet(p, c, S, m, [
@@ -1672,7 +1740,7 @@ export function listSheets(p, opts = {}) {
                     Sw.show.fTop ? safe('저판상면', () => footingPlanView(c, w.key, 'top', s)) : null,
                     Sw.show.fBottom ? safe('저판하면', () => footingPlanView(c, w.key, 'bottom', s)) : null,
                 ])));
-                if (Sw.show.wShapes || Sw.show.wTable) for (const ch of detailChunks(sorted, Sw.rowsPerTable)) etc.push(mkItem('기타구조도', `${nmW}(${k++})`, (m) => detailPage(p, c, S, m, ch, sorted, { shapes: Sw.show.wShapes, table: Sw.show.wTable })));
+                if (Sw.show.wShapes || Sw.show.wTable) for (const ch of detailChunks(sorted, Sw.rowsPerTable)) etc.push(mkItem('기타구조도', `${nmW}(${k++})`, (m) => detailPage(p, c, S, m, ch, sorted, { shapes: Sw.show.wShapes, table: Sw.show.wTable, grade: `SD${fyOfCat(p, '옹벽')}` })));
             }
         }
         // ── 기타구조도: 접속슬래브 ──
@@ -1691,7 +1759,7 @@ export function listSheets(p, opts = {}) {
                     Sa.show.bracket ? safe('브래킷', () => approachBracketView(c, a, Sa.scales.bracket || 30, Sa.show.dowel, { p, i, rows })) : null,
                     Sa.show.dowel ? safe('다웰바', () => dowelDetailView(a, Sa.scales.dowel || 30)) : null,
                     Sa.show.shapes ? safe('철근상세', () => shapesBlock(chunks[0] ? chunks[0].rows : [], 3)) : null,
-                    Sa.show.table ? safe('재료표', () => tableBlock(chunks[0] ? chunks[0].rows : [], G, { title: '철 근 재 료 표', summary: rows })) : null,
+                    Sa.show.table ? safe('재료표', () => tableBlock(chunks[0] ? chunks[0].rows : [], G, { title: '철 근 재 료 표', summary: rows, grade: `SD${fyOfCat(p, '접속슬래브')}` })) : null,
                 ])));
             });
         }
