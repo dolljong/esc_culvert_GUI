@@ -71,7 +71,8 @@ export const OUTPUT_ITEMS = [
     ['concrete', '콘크리트', true], ['pour', '콘크리트 타설', true], ['scaffold', '비계', true], ['waterstop', '지수판', true],
     ['nonwoven', '부직포', true], ['spacer', '스페이서', true], ['sealant', '실런트', true], ['waterproof', '아스팔트 방수', true],
     ['form', '거푸집', true], ['dowel', 'DOWEL BAR', true], ['styro', '스티로폼', true], ['mortar', '보호몰탈', false],
-    ['shore', '본체 동바리', true], ['cjoint', '시공이음 면정리', true], ['swell', '팽창성 지수재', true], ['pvc', 'PVC Pipe', true],
+    ['shore', '본체 동바리', true], ['cjoint', '시공이음 면정리', true], ['swell', '수팽창성 지수제', true], ['pvc', 'PVC Pipe', true],
+    ['drainBoard', 'Drain Board', true],
 ];
 
 /** 콘크리트 부위 [키, 이름] (굵은골재최대치수 / 슬럼프) */
@@ -159,8 +160,8 @@ export const circled = (k) => (k >= 1 && k <= 50 ? [...CIRCLED][k - 1] : `(${k})
 
 /** 공종 순서 (집계표 정렬) */
 export const GROUP_ORDER = [
-    '콘크리트', '콘크리트 타설', '거푸집', '동바리', '비계', '스페이서', '다웰바', '시공이음 면정리', '팽창성 지수재', '지수판', '실런트',
-    '스티로폼', '아스팔트 방수', '보호몰탈', 'PVC Pipe', '부직포', '철근', '철근가공,조립',
+    '콘크리트', '콘크리트 타설', '거푸집', '동바리', '비계', '스페이서', '다웰바', '시공이음 면정리', '수팽창성 지수제', '지수판', '실런트',
+    '스티로폼', '아스팔트 방수', '보호몰탈', 'PVC Pipe', '부직포', 'Drain Board', '철근', '철근가공,조립',
     '터파기', '되메우기', '유용토', '잔토처리', '가시설', '기초잡석', '잡석채움',
 ];
 const gIdx = (g) => { const i = GROUP_ORDER.indexOf(g); return i < 0 ? 999 : i; };
@@ -573,7 +574,7 @@ function bodyGeneral(ctx, bi) {
             S.add({ group: '시공이음 면정리', unit: 'm²' }, `(${nm})`, `{${m(w.t)} x ${spanL(fr, w.x0, w.x1)}} x ${n}`);
         });
     }
-    if (it.swell && nOut > 0) S.add({ group: '팽창성 지수재', unit: 'm' }, '(외측벽체 시공이음)', `${nOut} x ${L}`);
+    if (it.swell && nOut > 0) S.add({ group: '수팽창성 지수제', unit: 'm' }, '(외측벽체 시공이음)', `${nOut} x ${L}`);
     if (hasJoint) {
         if (it.waterstop) {
             const ex = g.kind === 'U'
@@ -643,6 +644,7 @@ function wingGeneral(ctx, w) {
         const hmax = Math.max(s0.WH, s1.WH);
         const F = (part) => ({ group: '거푸집', spec: formName(o, part), sub: band(hmax), unit: 'm²' });
         const avg = (a, b, f = m) => (Math.abs(a - b) < 0.5 ? f(a) : `(${f(a)} + ${f(b)}) / 2`);
+        const avg2 = (a, b) => (a + b) / 2;
         const A0 = polyArea(s0.poly) / 1e6, A1 = polyArea(s1.poly) / 1e6;
         if (it.concrete) {
             conc.push(S.add(cBody, '(옹벽 벽체+저판)', `${Math.abs(A0 - A1) < 5e-5 ? f4(A0) : `(${f4(A0)} + ${f4(A1)}) / 2`} x ${Lm}`));
@@ -665,13 +667,40 @@ function wingGeneral(ctx, w) {
             if (s0.lean) S.add(F('wallLean'), '(버림콘크리트)', `${m(n0(rows[0].IH))} x ${Lm} x 2`);
             S.add(F('wallFinish'), '(마구리)', `${f4(A0)} + ${f4(A1)}`);
         }
-        if (it.spacer) S.add({ group: '스페이서', spec: '벽체용', unit: 'm²' }, '(벽체 양면)', `(${avg(s0.WH, s1.WH)} x 2) x ${Lm}`);
+        // 스페이서 (ACulvert: 벽체용 = 버림 외 거푸집 수량, 슬래브 및 기초용 = 저판 평면적)
+        if (it.spacer) {
+            const fq = S.items.filter(x => x.group === '거푸집').reduce((a, x) => a + x.caps.filter(cp => cp.cap !== '(버림콘크리트)').reduce((q, cp) => q + cp.lines.reduce((r, ln) => r + ln.value, 0), 0), 0);
+            S.add({ group: '스페이서', spec: '벽체용', unit: 'm²' }, '(거푸집 수량과 동일, 버림 제외)', f3(fq));
+            S.add({ group: '스페이서', spec: '슬래브 및 기초용', unit: 'm²' }, '(저판)', `${avg(s0.W, s1.W)} x ${Lm}`);
+        }
+        // 벽체-저판 시공이음 (벽체 하단 두께 × 연장)
+        const tJ = (s) => s.stem.xb1 - s.stem.xb0;
+        if (it.cjoint) S.add({ group: '시공이음 면정리', unit: 'm²' }, '(벽체-저판)', `${avg(tJ(s0), tJ(s1))} x ${Lm}`);
+        if (it.swell) S.add({ group: '수팽창성 지수제', unit: 'm' }, '(벽체-저판 시공이음)', Lm);
         const dr = wd.drain;
         if (dr && dr.use) {
             const ctcH = n0(dr.ctcH) || 3000;
-            const n = Math.max(1, Math.floor(len / ctcH + 1e-9));
-            if (it.pvc) S.add({ group: 'PVC Pipe', spec: `φ${n0(dr.dia)}mm`, unit: 'm' }, '(배수공)', `${n} x ${avg(s0.WT + s0.B3, s1.WT + s1.B3)} / 2`, {});
-            if (it.nonwoven) S.add({ group: '부직포', spec: '300 x 300mm', unit: 'EA' }, '(배수공)', String(n));
+            const dH = n0(dr.dH);
+            // 정면도(wingDraw)와 같은 배치: 좌측 dH 부터 ctcH 간격, 끝에서 반지름 이내는 제외
+            const rr = Math.max(30, n0(dr.dia) / 2);
+            let n = 0;
+            for (let x = dH; x < len - rr && n < 1000; x += Math.max(100, ctcH)) n++;
+            n = Math.max(1, n);
+            // 배수공 높이(기초 상단 + dV)의 벽 두께
+            const tAt = (s) => { const y = s.BF1 + n0(dr.dV), k = (y - s.yJ) / ((s.WH - s.yJ) || 1); return (s.stem.xb1 + (s.stem.xt1 - s.stem.xb1) * k) - (s.stem.xb0 + (s.stem.xt0 - s.stem.xb0) * k); };
+            if (it.pvc) S.add({ group: 'PVC Pipe', spec: `φ${n0(dr.dia)}mm`, unit: 'm' }, '(배수공)', `${f3(avg2(tAt(s0), tAt(s1)) / 1000)} x ${n}`);
+            // Drain Board: 배면, 기초 상단 + dV ~ 벽체 상단 − T (경사 길이)
+            const hB = (s) => {
+                const y0 = s.BF1 + n0(dr.dV), y1 = s.WH - n0(dr.T);
+                if (!(y1 > y0)) return 0;
+                const dx = (s.stem.xt0 - s.stem.xb0) * (y1 - y0) / ((s.WH - s.BF1) || 1);
+                return Math.hypot(dx, y1 - y0);
+            };
+            const h0 = hB(s0), h1 = hB(s1);
+            if (h0 + h1 > 0) {
+                if (it.nonwoven) S.add({ group: '부직포', spec: '300 x 300mm', unit: 'm²' }, '(Drain Board 감싸기)', `{(${m(h0)} + ${m(h1)}) / 2 x 2 + 0.1} x ${Lm}`);
+                if (it.drainBoard !== false) S.add({ group: 'Drain Board', unit: 'm²' }, '(배면)', `(${m(h0)} + ${m(h1)}) / 2 x ${Lm}`);
+            } else if (it.nonwoven) S.add({ group: '부직포', spec: '300 x 300mm', unit: 'EA' }, '(배수공)', String(n));
         }
     }
     if (it.pour) {
