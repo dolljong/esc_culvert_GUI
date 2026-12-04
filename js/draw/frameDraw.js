@@ -46,8 +46,16 @@ export function drawModel(d, model, opts = {}) {
         for (const s of model.springs) {
             if (s.stab || s.shear) continue;   // 전단스프링은 그리지 않음
             const n = model.nodes[s.node];
-            const x = n.x * K, y = n.y * K, L = th * 1.1;
-            if (s.dir === 'y') {
+            const x = n.x * K, y = n.y * K, L = th * (s.pile ? 1.8 : 1.1);
+            if (s.dir === 'y' && s.pile) {
+                // 말뚝 스프링: 말뚝 기호(굵은 선) + 스프링
+                d.line(x, y, x, y - L * 0.4, { color: COLOR.YELLOW, layer: 'SPRING' });
+                const pts = [[x, y - L * 0.4]];
+                for (let k = 1; k <= 6; k++) pts.push([x + (k % 2 ? 1 : -1) * th * 0.18, y - L * 0.4 - L * 0.6 * k / 7]);
+                pts.push([x, y - L]);
+                d.pline(pts, { color: COLOR.YELLOW, layer: 'SPRING' });
+                d.line(x - th * 0.25, y - L, x + th * 0.25, y - L, { color: COLOR.YELLOW, layer: 'SPRING' });
+            } else if (s.dir === 'y') {
                 const pts = [[x, y]];
                 for (let k = 1; k <= 6; k++) pts.push([x + (k % 2 ? 1 : -1) * th * 0.18, y - L * k / 7]);
                 pts.push([x, y - L]);
@@ -171,7 +179,7 @@ export function drawReactions(d, model, res) {
         d.line(x, y, x, y - f * k, { color: COLOR.MAGENTA, layer: 'REACT' });
         d.text(x, y - f * k - th * 0.3, (+q.toFixed(1)).toString(), { color: COLOR.MAGENTA, h: th * 0.45, rot: 90, align: 'right', valign: 'middle', layer: 'REACT' });
     });
-    d.legend = '지반반력 (kN/m²)';
+    d.legend = model.springs.some(s => s.pile) ? '말뚝 스프링력 (kN/m)' : '지반반력 (kN/m²)';
 }
 
 /** 하중재하도 (loads.js 케이스) */

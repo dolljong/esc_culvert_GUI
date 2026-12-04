@@ -25,7 +25,7 @@ import { mainBarLayout, steelAt, barArea, barD, memberThickness, hText, fyOfCat 
 import { horzLayout, horzAsAt, getHorzSet } from './rebarHorz.js';
 import { horzCheck } from './rebarCheck.js';
 import { buoyancyCheck, bearingCheck } from './buoyancy.js';
-import { pileCapacity, pileSection, defaultPileSpec } from './pile.js';
+import { pileSprings, pileCheck } from './pileFound.js';
 import { getChecks, checkCondition, sectionName } from './loadHelpers.js';
 import { sectionGeom, concreteArea, slabHaunchEff } from './sectionGeom.js';
 import { columnWalls, beamColCheck, hasColumns } from './beamCol.js';
@@ -284,8 +284,14 @@ function chAnalysis(rep, doc, x) {
         doc.fig(dm, `해석모델 - ${x.name}`);
     } catch (e) { doc.note('모델도 오류: ' + e.message); }
     chRigid(rep, doc, x);
-    doc.h2('지반반력계수');
-    doc.lines(r.kv.lines);
+    if (r.piles) {
+        doc.h2('말뚝 스프링 (말뚝기초)');
+        doc.p(`말뚝기초 블록이므로 하부슬래브 지반 스프링 대신 말뚝 ${r.piles.lines.length}열 위치에 연직·수평 스프링을 둔다 (상세는 '기초' 장).`);
+        doc.lines([`Kv = ${r.piles.calc.Kv.toFixed(0)} kN/m/본, K1 = 4EIβ³ = ${r.piles.calc.K1.N.toFixed(0)} kN/m/본 (상시), ${r.piles.calc.K1.E.toFixed(0)} kN/m/본 (지진시), 블록길이 ${r.piles.L.toFixed(3)} m`]);
+    } else {
+        doc.h2('지반반력계수');
+        doc.lines(r.kv.lines);
+    }
     doc.h2('부재력 집계 (설계단면력)');
     const head = [['부재', '위치', '검토모델', 'Mu 상/외/좌 (kN·m)', 'Mu 하/내/우 (kN·m)', 'Nu (kN)', 'Vu (kN)', 'Ms 상/외/좌', 'Ms 하/내/우']];
     const rows = [];
@@ -816,34 +822,78 @@ function chFound(rep, doc, x) {
         if (bear) doc.eq(`등분포 가정 지반반력 Qmax = ${f3(bear.qmax)} kN/m² (7장 참조)`);
         return;
     }
-    const blk = c.foundation && c.foundation.blocks && c.foundation.blocks[x.bi];
-    const kind = (blk && blk.kind) || row.pile || '타입강관말뚝';
-    const spec = (blk && blk.spec) || defaultPileSpec(kind);
-    const opt = (blk && blk.pile) || {};
-    const sec = pileSection(kind, spec);
-    const W1 = sec.A * ((+spec.L || 0) / 1000) * (kind === '현장타설말뚝' || kind === 'PHC말뚝' ? 24.5 : 77);
-    const cap = pileCapacity({ kind, spec, coef: opt.coef, friction: false, group: false, layers: [], spacing: 0, W: W1 });
-    doc.h3('말뚝 제원');
-    doc.table([['구분', '값']], [
-        ['말뚝 종류', kind], ['직경 D (mm)', f0(sec.D * 1000 || spec.D)], ['길이 L (mm)', f0(+spec.L || 0)],
-        ['선단 N 치', f0(cap.Ntip)], ['선단 단면적 (m²)', f4(sec.Atip)],
+    chPile(rep, doc, x);
+}
+
+/** 말뚝기초 검토 (매뉴얼 2.8): 지지력·특성치 → 2D 해석 말뚝 스프링 → 반력·수평변위·본체 응력 */
+function chPile(rep, doc, x) {
+    const { p, c } = rep;
+    let ps = null;
+    try { ps = pileSprings(p, c, x.bi); } catch (e) { doc.note('말뚝 계산 오류: ' + e.message); return; }
+    if (!ps) { doc.note('말뚝 배치가 없어 검토를 생략함 (기초부 설정 > 말뚝배치).'); return; }
+    const k = ps.calc, sp = k.sp, sec = k.sec, cap = k.cap, pr = k.prop;
+    const o = rep.d.opt || {};
+    doc.h3('1) 말뚝 제원');
+    doc.table([['말뚝 종류', '직경 D (mm)', '두께 t (mm)', '부식 (mm)', '길이 L (m)', '머리 N', '선단 N', '머리 EL (m)', '선단 EL (m)']],
+        [[k.kind, f0(+sp.D), sec.solid ? '-' : f1(+sp.t || 0), sec.solid ? '-' : f1(+sp.corr || 0), f3(((+sp.L || 0) - 100) / 1000), f0(sp.Nhead), f0(sp.Ntip), f3(k.head), f3(k.tip)]]);
+    doc.eq(`단면 : A = ${f4(sec.A)} m², I = ${(sec.I * 1e6).toFixed(2)}×10⁻⁶ m⁴, 선단 폐색면적 Ap = ${f4(sec.Atip)} m², 주면장 U = ${f3(sec.U)} m, Ep = ${(pr.Ep / 1e3).toFixed(0)} MPa`);
+    doc.h3('2) 허용지지력 · 인발력');
+    doc.eq(`Ru = qd·Ap + U·Σ(Li·fi),  qd = ${(ps.blk.pile.coef || 300)} × N = ${(ps.blk.pile.coef || 300)} × ${f0(cap.Ntip)} = ${f1(cap.qd)} kN/m²`);
+    doc.eq(`Rp = qd·Ap = ${f1(cap.qd)} × ${f4(sec.Atip)} = ${f2(cap.tip)} kN`);
+    if (cap.rows.length) {
+        doc.table([['토층', 'N', 'f (kN/m²)', 'L (m)', 'U·f·L (kN)']], [...cap.rows.map(q => [q.soil, f0(q.N), f1(q.f), f3(q.len), f2(q.v)]), ['계', '', '', '', f2(cap.fr)]]);
+    } else doc.eq('주면마찰력 : 고려하지 않음 (설계선택 \'주면 마찰력고려\' 미적용)');
+    doc.eq(`Ru = ${f2(cap.tip)} + ${f2(cap.fr)} = ${f2(cap.Ru)} kN → Ra = Ru/3 = ${f2(cap.RaN)} kN (상시), Ru/2 = ${f2(cap.RaE)} kN (지진시)${cap.groupNote ? `, 군말뚝 효율 E = ${f3(cap.groupNote.eff)} 적용` : ''}`);
+    doc.eq(`허용인발력 Pa = U·ΣLi·fi / n + W = ${f2(cap.PaN)} kN (상시, n = 6), ${f2(cap.PaE)} kN (지진시, n = 3)  (말뚝 자중 W = ${f2(k.W)} kN)`);
+    if (k.manualP) doc.eq(`사용자 입력 적용 : Ra = ${f2(k.Ra.N)} / ${f2(k.Ra.E)} kN, Pa = ${f2(k.Pa.N)} / ${f2(k.Pa.E)} kN (상시 / 지진시)`);
+    doc.h3('3) 말뚝 특성치');
+    doc.eq(`축방향 스프링정수 Kv = a·A·Ep / L = ${f3(pr.a)} × ${f4(sec.A)} × ${(pr.Ep / 1e3).toFixed(0)}×10³ / ${f3(pr.L)} = ${f0(pr.Kv)} kN/m${k.manualK && Math.abs(k.Kv - pr.Kv) > 1e-6 ? ` → 사용자 입력 Kv = ${f0(k.Kv)} kN/m` : ''}`);
+    doc.eq(`수평지반반력계수 kH = kH0·(BH/0.3)^(−3/4), kH0 = (1/0.3)·α·Eo, BH = √(D/β),  Eo = ${f0(pr.Eo)} kN/m²`);
+    doc.table([['구분', 'α', 'kH (kN/m³)', 'β (m⁻¹)', 'βL', 'K1 = 4EIβ³ (kN/m)']], [
+        ['상시', f0(+ps.blk.prop.alphaN || 1), f0(k.kH.N), f4(k.beta.N), f3(k.beta.N * pr.L), f0(k.K1.N)],
+        ['지진시', f0(+ps.blk.prop.alphaE || 2), f0(k.kH.E), f4(k.beta.E), f3(k.beta.E * pr.L), f0(k.K1.E)],
     ]);
-    doc.h3('허용지지력');
-    doc.eq(`qd = ${opt.coef || 300} × N = ${f1(cap.qd)} kN/m², Rp = qd·Ap = ${f2(cap.tip)} kN, Rf = ${f2(cap.fr)} kN (주면마찰 미고려)`);
-    doc.eq(`Ru = ${f2(cap.Ru)} kN → Ra(상시) = Ru/3 = ${f2(cap.RaN)} kN, Ra(지진시) = Ru/2 = ${f2(cap.RaE)} kN`);
-    // 말뚝 반력 (등분포 근사)
-    const cols = (blk && blk.layout && blk.layout.cols) || [];
-    const nPile = cols.reduce((a, cc) => a + (+cc.n || 0), 0);
-    let bear = x.bear;
-    if (!bear) { try { bear = bearingCheck(rep.p, c, x.k); } catch { bear = null; } }
-    if (nPile > 0 && bear) {
-        const L = (c.joints && c.joints[x.bi + 1] ? +c.joints[x.bi + 1].dist : 10) || 10;
-        const Ptot = bear.qmax * W * L;
-        const P1 = Ptot / nPile;
-        const ok = cap.RaN >= P1;
-        doc.eq(`작용하중 ΣV = Qmax × B × L = ${f3(bear.qmax)} × ${f3(W)} × ${f3(L)} = ${f2(Ptot)} kN, 말뚝 ${nPile} 본`);
-        doc.blocks.push({ t: 'eqk', text: `☞ 말뚝 1본당 P = ${f2(P1)} kN ${ok ? '≤' : '>'} Ra = ${f2(cap.RaN)} kN : ${ok ? 'O.K' : 'N.G'}` });
-    } else doc.note('말뚝 배치 입력이 없어 반력 검토를 생략함 (기초부 설정 > 말뚝배치).');
+    doc.eq(`EI = ${f1(k.EI)} kN·m², βL ${k.beta.N * pr.L >= 3 ? '≥ 3 → 반무한장 말뚝' : '< 3 → 유한장 말뚝 (반무한장 식 적용, 확인 필요)'}, 말뚝머리 고정 (확대기초에 묻힘)`);
+    doc.h3('4) 해석 모델의 말뚝 스프링');
+    doc.p(`하부슬래브의 지반 스프링 대신 말뚝 위치에 스프링을 둔다. 단위폭 스프링 = 말뚝 1본 값 × 본수 / 블록길이 (L = ${f3(ps.L)} m${ps.blk.defaultLayout ? ', 말뚝배치 미입력 → 기본 배치' : ''}).`);
+    doc.table([['열', '위치 x (m)', '본수', 'kv (kN/m/m)', 'kh 상시 (kN/m/m)', 'kh 지진시 (kN/m/m)']],
+        ps.lines.map((q, i) => [String(i + 1), f3(q.xs) + (q.snapped ? ` → ${f3(q.x)}` : ''), f0(q.n), f0(q.kv), f0(q.khN), f0(q.khE)]));
+    if (ps.lines.some(q => q.snapped)) doc.note('벽 중심선 바깥의 말뚝은 하부슬래브 끝 절점에 둔다 (편심 모멘트 무시).');
+    const df = x.df;
+    if (!df) { doc.note('해석 결과가 없어 말뚝 반력 검토를 생략함.'); return; }
+    let ck;
+    try { ck = pileCheck(p, c, x.bi, df.r, { deltaN: o.pileDeltaN, deltaE: o.pileDeltaE, fa: o.pileFa }); } catch (e) { doc.note('말뚝 반력 계산 오류: ' + e.message); return; }
+    if (!ck || !ck.rows.length) { doc.note('말뚝 스프링 결과가 없습니다 (설계선택사항 말뚝 스프링 미사용).'); return; }
+    doc.h3('5) 말뚝 반력 검토');
+    doc.p('말뚝 1본 반력 P = 스프링력 × L / 본수 (상시 : 사용하중 조합, 지진시 : 지진시 조합). 압축 +, 인발 −.');
+    const sumRows = [];
+    for (const [nm, g] of [['상시', ck.normal], ['지진시', ck.seismic]]) {
+        if (!g) continue;
+        sumRows.push([nm, '최대 압축', g.Pmax.comb, `${g.Pmax.line}열`, f2(g.Pmax.P), `Ra = ${f2(g.Pmax.Ra)}`, OK(g.Pmax.okP)]);
+        sumRows.push([nm, '최소 (인발)', g.Pmin.comb, `${g.Pmin.line}열`, f2(g.Pmin.P), g.Pmin.P < 0 ? `Pa = ${f2(g.Pmin.Pa)}` : '압축', OK(g.Pmin.okT)]);
+    }
+    doc.table([['구분', '항목', '조합', '위치', 'P (kN/본)', '허용 (kN/본)', '판정']], sumRows);
+    doc.h3('6) 수평변위 · 말뚝 본체 검토');
+    doc.eq('말뚝머리 수평변위 δ = H / K1,  말뚝머리 모멘트 Mt = H / (2β) (말뚝머리 고정, 반무한장)');
+    const hRows = [];
+    for (const [nm, g] of [['상시', ck.normal], ['지진시', ck.seismic]]) {
+        if (!g) continue;
+        const r0 = g.Hmax;
+        hRows.push([nm, r0.comb, f2(r0.H), f3(r0.delta), f1(r0.dA), OK(r0.okD), f2(r0.M)]);
+    }
+    doc.table([['구분', '조합', 'H (kN/본)', 'δ (mm)', 'δa (mm)', '판정', 'Mt (kN·m)']], hRows);
+    if (ck.steel) {
+        doc.eq(`강관 응력 σ = P/A + Mt/Z ≤ fa (Z = ${(ck.Z * 1e6).toFixed(1)}×10⁻⁶ m³, fa = ${o.pileFa || 140} MPa, 지진시 1.5배)`);
+        const sRows = [];
+        for (const [nm, g] of [['상시', ck.normal], ['지진시', ck.seismic]]) {
+            if (!g || !g.Smax) continue;
+            const r0 = g.Smax;
+            sRows.push([nm, r0.comb, `${r0.line}열`, f2(r0.P), f2(r0.M), f1(r0.sigma), f0(r0.fa), OK(r0.okS)]);
+        }
+        doc.table([['구분', '조합', '위치', 'P (kN)', 'Mt (kN·m)', 'σ (MPa)', 'fa (MPa)', '판정']], sRows);
+    } else doc.note(`${k.kind} 본체 응력 검토는 지원하지 않음 (Mt 값만 표시).`);
+    const bad = ck.rows.filter(q => !q.okP || !q.okT || !q.okD || q.okS === false);
+    doc.blocks.push({ t: 'eqk', text: bad.length ? `☞ 말뚝 검토 N.G ${bad.length}건 (위 표 참조)` : '☞ 말뚝 검토 : 모든 조합 O.K' });
 }
 
 // ── 9. 수평철근 ─────────────────────────────────────────────────────

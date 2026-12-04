@@ -12,6 +12,7 @@
 //   슬래브(왼→오): + = 하면 인장, 벽(아래→위): + = 우측면 인장.
 
 import { rigidZones } from './rigidZone.js';
+import { pileSprings } from './pileFound.js';
 import { solve } from './frameSolver.js';
 import { buildModel, toSolverLoad, groupPath, locate } from './frameModel.js';
 import { loadCases } from './loads.js';
@@ -159,8 +160,8 @@ export function analyze(p, c, checkIndex = 0, opts = {}) {
         if (j >= 0) k = j;
     }
     // 해석에 영향을 주는 입력만 키로 사용 (화면 보기 옵션 변경 시 재해석하지 않도록)
-    const pickC = (({ type, startSta, joints, zones, offset, section, blockSections, ground, profile, cross, columns, foundType, foundation, checks, loadDef, loadComb, wings }) =>
-        ({ type, startSta, joints, zones, offset, section, blockSections, ground, profile, cross, columns, foundType, foundation, checks, loadDef, loadComb, wings }))(c);
+    const pickC = (({ type, startSta, joints, zones, offset, section, blockSections, ground, profile, cross, columns, foundType, foundation, cip, checks, loadDef, loadComb, wings }) =>
+        ({ type, startSta, joints, zones, offset, section, blockSections, ground, profile, cross, columns, foundType, foundation, cip, checks, loadDef, loadComb, wings }))(c);
     const key = JSON.stringify([p.design, p.alignment.vip, p.alignment.groundLine, pickC, k]);
     if (cache.has(key)) return cache.get(key);
     if (cache.size > 30) cache.clear();
@@ -184,12 +185,19 @@ export function analyze(p, c, checkIndex = 0, opts = {}) {
     // 강역 (설계선택사항 '강역고려')
     let rigid = null;
     if (d.opt.rigid !== false) { try { rigid = rigidZones(c, cond.bi).zones; } catch { rigid = null; } }
-    const model = withSupports(buildModel(c, cond.bi, { E, springGap: gap, wallGap, kv: sg.kv, springMode: staticMode, nlFix: d.opt.nlFix, rigid }), sg);
+    // 말뚝기초 블록: 말뚝 스프링 (설계선택사항 pileSpring 이 false 이면 지반 스프링)
+    let ps = null;
+    if (d.opt.pileSpring !== false) { try { ps = pileSprings(p, c0, cond.bi); } catch (e) { ps = null; } }
+    if (ps && sk.k > 1) ps = { ...ps, lines: ps.lines.map(q => ({ ...q, x: q.x * sk.k })) };
+    const pilesN = ps ? ps.lines.map(q => ({ x: q.x, kv: q.kv, kh: q.khN })) : null;
+    const pilesE = ps ? ps.lines.map(q => ({ x: q.x, kv: q.kv, kh: q.khE })) : null;
+    const sgP = ps ? { ...sg, mode: 'pile' } : sg;
+    const model = withSupports(buildModel(c, cond.bi, { E, springGap: gap, wallGap, kv: sg.kv, springMode: staticMode, nlFix: d.opt.nlFix, rigid, piles: pilesN }), sgP);
     const modelEq = withSupports(buildModel(c, cond.bi, {
-        E, springGap: gap, wallGap, kv: sg.kvEq || sg.kv, springMode: d.opt.soil2dSeis, nlFix: d.opt.nlFix, rigid,
+        E, springGap: gap, wallGap, kv: sg.kvEq || sg.kv, springMode: d.opt.soil2dSeis, nlFix: d.opt.nlFix, rigid, piles: pilesE,
         wallKh: seisCase ? seisCase.seis.kh : 0,
         shearLambda: seisCase && d.opt.eqShearSpring ? (+d.opt.eqLambda || 1 / 3) : 0,
-    }), sg);
+    }), sgP);
 
     // 이동하중: 위치(variant)마다 하중경우를 만든다 (key = 'LIVEMV#3'). 원래 key 는 첫 위치 결과.
     const solveCases = [];
@@ -208,6 +216,7 @@ export function analyze(p, c, checkIndex = 0, opts = {}) {
     const movingKeys = cases.filter(cs => cs.moving).map(cs => ({ key: cs.key, n: cs.moving.length, names: cs.moving.map(v => v.name) }));
     const cbs = comboList(p, c, k);
     const comboRes = [];
+    const altRes = new Map();
     const runCombo = (cb) => {
         const eq = cb.kind === 'eqCollapse' || cb.kind === 'eqFunction';
         const m = eq ? modelEq : model;
@@ -215,7 +224,19 @@ export function analyze(p, c, checkIndex = 0, opts = {}) {
         const linear = !(m.springs || []).some(sp => sp.compressionOnly);
         if (linear) {
             // 선형 모델: 하중경우 결과를 계수로 중첩 (조합마다 다시 풀지 않는다)
-            const parts = Object.entries(cb.factors).map(([key, f]) => [caseRes.find(x => x.key === key), f]).filter(([r, f]) => r && r.res && f && r.model === m);
+            // 다른 모델(상시/지진시)로 푼 하중경우는 이 모델로 다시 푼다 (지진시 조합의 고정하중 등)
+            const onModel = (r) => {
+                if (!r || r.model === m) return r;
+                const kk = r.key + '@' + (m === modelEq ? 'eq' : 'n');
+                if (!altRes.has(kk)) {
+                    const cs = solveCases.find(x => x.key === r.key);
+                    let res2 = null, err2 = null;
+                    try { res2 = solve(m, toSolverLoad(m, cs)); } catch (e) { err2 = e.message; }
+                    altRes.set(kk, { ...r, res: res2, error: err2, model: m });
+                }
+                return altRes.get(kk);
+            };
+            const parts = Object.entries(cb.factors).map(([key, f]) => [onModel(caseRes.find(x => x.key === key)), f]).filter(([r, f]) => r && r.res && f);
             const bad = Object.keys(cb.factors).find(key => { const r = caseRes.find(x => x.key === key); return r && r.error; });
             if (bad) error = caseRes.find(x => x.key === bad).error;
             else res = superpose(parts, m);
@@ -280,7 +301,7 @@ export function analyze(p, c, checkIndex = 0, opts = {}) {
 
     if (model.fm) model.fm.skew = sk.k;
     if (modelEq.fm) modelEq.fm.skew = sk.k;
-    const result = { cond, kv: sg, design: d, skew: sk, model, modelEq, cases: caseRes, combos: comboRes, force, envelope, stations, groupPath: (gname) => groupPath(model, gname), checkIndex: k };
+    const result = { cond, kv: sg, piles: ps, design: d, skew: sk, model, modelEq, cases: caseRes, combos: comboRes, force, envelope, stations, groupPath: (gname) => groupPath(model, gname), checkIndex: k };
     cache.set(key, result);
     return result;
 }

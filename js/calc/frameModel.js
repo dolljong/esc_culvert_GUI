@@ -11,7 +11,8 @@ import { frameModel as groupDefs } from './loadHelpers.js';
 /**
  * opts: { E (kN/m²), springGap (m), wallSeg, kv (kN/m³), kvH (수평, 기본 kv/3),
  *         springMode: 'Spring'|'NLLink', wallKh (지진시 벽체 스프링 kN/m³), wallGap (m),
- *         rigid: rigidZone.rigidZones() 의 zones (강역: 분할점으로 넣고 그 구간 부재 강성을 RIGID 배) }
+ *         rigid: rigidZone.rigidZones() 의 zones (강역: 분할점으로 넣고 그 구간 부재 강성을 RIGID 배),
+ *         piles: [{ x (m), kv, kh (단위폭 kN/m/m) }] — 말뚝기초: 지반 스프링 대신 말뚝 위치 스프링 (pileFound.pileSprings) }
  */
 const RIGID = 1000;
 export function buildModel(c, bi = 0, opts = {}) {
@@ -48,7 +49,8 @@ export function buildModel(c, bi = 0, opts = {}) {
         let pts;
         const rz = (opts.rigid || []).filter(z => z.gid === g.id);
         const rzBreaks = rz.flatMap(z => [z.from, z.to]);
-        if (g.kind === 'slab') pts = divide(0, g.L, [...wallXs, ...rzBreaks], gap).map(x => [x, g.y]);
+        const pileXs = g.id === 'bottom' && opts.piles ? opts.piles.map(q => q.x) : [];
+        if (g.kind === 'slab') pts = divide(0, g.L, [...wallXs, ...rzBreaks, ...pileXs], gap).map(x => [x, g.y]);
         else pts = divide(g.y0, g.y1, [...slabYs, ...rzBreaks], opts.wallSeg ? (g.y1 - g.y0) / opts.wallSeg : wallGap).map(y => [g.x, y]);
         const ratio = g.colFactor || 1;
         for (let k = 0; k < pts.length - 1; k++) {
@@ -67,14 +69,22 @@ export function buildModel(c, bi = 0, opts = {}) {
     // 기초 폭: 외측벽 외면 + 부상방지저판 (끝 절점 지배폭에 내민 길이 포함)
     const ext0 = fm.g.walls[0].t / 2000 + (fm.g.antiFloat ? fm.g.antiFloat.brW / 1000 : 0);
     const extN = fm.g.walls[fm.g.walls.length - 1].t / 2000 + (fm.g.antiFloat ? fm.g.antiFloat.brW / 1000 : 0);
-    botNodes.forEach((n, k) => {
+    if (opts.piles && opts.piles.length) {
+        // 말뚝기초: 말뚝 위치 절점에 연직(인장 포함)·수평 스프링, 지반 스프링 없음
+        opts.piles.forEach((q, i) => {
+            let n = botNodes[0], best = Infinity;
+            for (const b of botNodes) { const d = Math.abs(nodes[b].x - q.x); if (d < best) { best = d; n = b; } }
+            springs.push({ node: n, dir: 'y', k: q.kv, sign: -1, pile: i + 1 });
+            if (q.kh > 0) springs.push({ node: n, dir: 'x', k: q.kh, pile: i + 1 });
+        });
+    } else botNodes.forEach((n, k) => {
         const xL = k > 0 ? (nodes[botNodes[k - 1]].x + nodes[n].x) / 2 : nodes[n].x - ext0;
         const xR = k < botNodes.length - 1 ? (nodes[botNodes[k + 1]].x + nodes[n].x) / 2 : nodes[n].x + extN;
         const trib = xR - xL;
         springs.push({ node: n, dir: 'y', k: kv * trib, compressionOnly: opts.springMode === 'NLLink', sign: -1, ground: true, trib });
         springs.push({ node: n, dir: 'x', k: kvH * trib, ground: true, trib });
     });
-    if (opts.springMode === 'NLLink') {
+    if (opts.springMode === 'NLLink' && !(opts.piles && opts.piles.length)) {
         // 외적 불안정 정정용 약한 스프링 (매뉴얼: NLLINK 로 인한 외적 불안정 발생시 정정 조건)
         const fix = opts.nlFix || 1000;
         botNodes.forEach(n => springs.push({ node: n, dir: 'y', k: fix * 1e-3, ground: true, stab: true }));

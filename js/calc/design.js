@@ -116,7 +116,7 @@ export const DEFAULT_DESIGN = {
         gBack: 19.0, phiBack: 30, slope: 0, surcharge: 10.0, liveFactor: 1.6, epFactor: 1.6, earthP: '주동', alpha12: false,
     },
     opt: {
-        skew: '고려안함', rigid: true, haunch: true, roadModel: false, traffic: '암거주철근에 직각',
+        skew: '고려안함', rigid: true, pileSpring: true, pileDeltaN: 15, pileDeltaE: 15, pileFa: 140, haunch: true, roadModel: false, traffic: '암거주철근에 직각',
         kvMode: 'Terzaghi 보정식', kvUser: 0, bvDir: '횡방향',
         soil2dStatic: 'Spring', soil2dSeis: 'NLLink', soil3dStatic: 'Spring',
         kvSoil: '사질토와 점성토의 혼합층인 경우', springGap: 500, wallSpringGap: 500, nlFix: 1000,

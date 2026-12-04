@@ -16,6 +16,8 @@ import { boringAt, getGround } from '../calc/ground.js';
 import { BEARING_METHODS, allowableBearing, phiFromN, deformationModulus, verticalSubgrade } from '../calc/bearing.js';
 import { PILE_METHODS, defaultPileSpec, pileCapacity, pileProperties, defaultPileLayout, pileSection } from '../calc/pile.js';
 import { foundRowOfBlock, FOUND_PILE_TYPES } from '../calc/foundType.js';
+import * as PF from '../calc/pileFound.js';
+const { footing, layerAtEl, nOf } = PF;
 import { drawSection, sectionTextHeight } from '../draw/sectionDraw.js';
 
 const K = 1000;
@@ -30,17 +32,6 @@ function defaultPileOpt() {
 }
 function defaultProp() {
     return { auto: true, Kv: 0, KhN: 0, KhE: 0, betaN: 0, betaE: 0, EoDirect: 0, EoMult: 2800, alphaN: 1, alphaE: 2 };
-}
-
-/** 기초 폭 (부상방지저판 포함, mm) / 블록 길이 (mm) */
-function footing(c, bi) {
-    const g = sectionGeom(c, bi);
-    const bl = blocks(c)[bi];
-    const j = c.joints || [];
-    const nb = blocks(c).length;
-    const g0 = bi > 0 ? (+(j[bi] || {}).gap || 0) / 2 : 0;
-    const g1 = bi < nb - 1 ? (+(j[bi + 1] || {}).gap || 0) / 2 : 0;
-    return { g, W: g.baseX1 - g.baseX0, L: (bl ? bl.length * K : 10000) - g0 - g1 };
 }
 
 export function defaultFoundBlock(c, bi) {
@@ -79,30 +70,11 @@ function ensure(ctx) {
     return c.foundation;
 }
 
-// ── 계산 ─────────────────────────────────────────────────────────────
+// ── 계산 (calc/pileFound.js 공용) ───────────────────────────────────────
 
-/** 블록 중앙의 기초 하면 EL 과 지반 */
-function baseInfo(ctx, bi) {
-    const c = ctx.c;
-    const b = blocks(c)[bi];
-    const sta = b ? (b.sta0 + b.sta1) / 2 : c.startSta;
-    const g = sectionGeom(c, bi);
-    const ref = elevationAt(ctx.p.alignment.vip, sta);
-    const footBot = ref - g.refY / K;                          // 기초(하부슬래브) 하면
-    const leanBot = footBot - (g.lean ? g.lean.t / K : 0);
-    const bor = boringAt(c, sta);
-    return { sta, footBot, leanBot, bor };
-}
-
-/** EL 위치의 지층 */
-function layerAtEl(bor, el) {
-    const ls = bor.layers;
-    if (!ls.length) return null;
-    let hit = ls[0];
-    for (const l of ls) if (l.top >= el - 1e-9) hit = l;
-    return hit;
-}
-const nOf = (l) => (l ? (l.N != null && l.N !== '' ? +l.N : (l.name === '토사' ? 10 : 50)) : 10);
+const baseInfo = (ctx, bi) => PF.baseInfo(ctx.p, ctx.c, bi);
+const effSpec = (ctx, bi) => PF.effSpec(ctx.p, ctx.c, bi, ctx.c.foundation.blocks[bi]);
+const pileCalc = (ctx, bi) => PF.pileCalc(ctx.p, ctx.c, bi, ctx.c.foundation.blocks[bi]);
 
 function directCalc(ctx, bi) {
     const blk = ctx.c.foundation.blocks[bi];
@@ -116,47 +88,6 @@ function directCalc(ctx, bi) {
     const Eo = deformationModulus(dr.EoDirect, dr.EoMult, N);
     const kv = verticalSubgrade(Eo, f.W / K, f.L / K, 1);
     return { ...r, N, layer: ly ? ly.name : '-', footEl: bi0.leanBot, Eo, kv, W: f.W, Lb: f.L };
-}
-
-function effSpec(ctx, bi) {
-    const blk = ctx.c.foundation.blocks[bi];
-    const sp = { ...blk.spec };
-    const info = baseInfo(ctx, bi);
-    const head = info.footBot;
-    const tip = head - ((+sp.L || 0) - 100) / K;
-    if (sp.autoN) {
-        sp.Nhead = nOf(layerAtEl(info.bor, head));
-        sp.Ntip = nOf(layerAtEl(info.bor, tip));
-    }
-    return { sp, head, tip, info };
-}
-
-/** 말뚝 주면 지층 [{soil, N, len}] */
-function pileLayers(info, head, tip) {
-    const ls = info.bor.layers;
-    const out = [];
-    for (let i = 0; i < ls.length; i++) {
-        const top = Math.min(ls[i].top, head);
-        const bot = Math.max(i + 1 < ls.length ? ls[i + 1].top : -Infinity, tip);
-        if (top > bot) out.push({ name: ls[i].name, soil: '사질토', N: nOf(ls[i]), len: top - bot });
-    }
-    return out;
-}
-
-function pileCalc(ctx, bi) {
-    const c = ctx.c;
-    const blk = c.foundation.blocks[bi];
-    const kind = blk.kind || '타입강관말뚝';
-    const { sp, head, tip, info } = effSpec(ctx, bi);
-    const layers = pileLayers(info, head, tip);
-    const cols = blk.layout.cols || [];
-    const spacing = cols.length && cols[0].D.length > 1 ? cols[0].D[1] / K : 0;
-    const sec = pileSection(kind, sp);
-    const unitW = kind === '현장타설말뚝' || kind === 'PHC말뚝' ? 24.5 : 77;
-    const W = sec.A * ((+sp.L || 0) / K) * unitW;
-    const cap = pileCapacity({ kind, spec: sp, coef: blk.pile.coef, friction: blk.pile.friction, group: blk.pile.group, bentonite: blk.pile.bentonite, layers, spacing, W });
-    const prop = pileProperties({ kind, spec: sp, fck: (c.cip && c.cip.blocks && c.cip.blocks[bi] && c.cip.blocks[bi].main) ? c.cip.blocks[bi].main.fck : 24, EoDirect: blk.prop.auto ? 0 : blk.prop.EoDirect, EoMult: blk.prop.EoMult, alphaN: blk.prop.alphaN, alphaE: blk.prop.alphaE });
-    return { kind, sp, head, tip, layers, cap, prop };
 }
 
 // ── 속성 그리드 (다단 라벨) ───────────────────────────────────────────
