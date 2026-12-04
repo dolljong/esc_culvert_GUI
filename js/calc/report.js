@@ -416,6 +416,19 @@ export function faceGoverning(r, gid, col) {
     return out;
 }
 
+/**
+ * 보고서 없이 검토단면 k 의 단면검토 결과 (자동 배근 등에서 사용).
+ * df 를 주면 해석을 다시 하지 않는다 (배근만 바뀐 경우). 반환 { rows, df, layout, bi }
+ */
+export function memberResultsFor(p, c, k = 0, df = null) {
+    const rep = { p, c, d: getDesign(p), opts: {}, figures: [], cache: new Map() };
+    const cond = checkCondition(p, c, k, 'calc');
+    const x = { k, cond, bi: cond.bi, g: cond.g, name: cond.name || sectionName(k) };
+    x.df = df || designForces(p, c, k);
+    x.layout = mainBarLayout(p, c, x.bi);
+    return { rows: memberResults(rep, x), df: x.df, layout: x.layout, bi: x.bi };
+}
+
 /** 검토단면 x 의 단면검토 결과 행 */
 export function memberResults(rep, x) {
     const df = x.df;
@@ -491,7 +504,7 @@ export function memberResults(rep, x) {
                     face: grp.faces[AB === 'A' ? 0 : 1], h: hf, hBase: hb, hEff, dBase: hb - st.cover, d: dd, As, bars, assumed, cover: st.cover,
                     Mu, Pu, Ms, comb: gov.comb[AB], model: gov.model[AB], fl, pm, phiMn, okM, AsReq, rhoReq, okRhoMin, okRhoMax, cr, crIn,
                     sf: Mu > 0 ? phiMn / Mu : Infinity,
-                    col, colKey: `${grp.id}|${col.label}|${col.span}`, sR, fk,
+                    col, colKey: `${grp.id}|${col.label}|${col.span}`, sR, fk, mem,
                 });
             }
         }

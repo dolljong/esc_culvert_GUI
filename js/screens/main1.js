@@ -153,6 +153,7 @@ export function makeMainScreen(kind) {
             el.appendChild(bSelect(`${cp}.rebar.forceView.state`, ['평상시', '지진시'], { disabled: !fv.on }));
             el.appendChild(bSelect(`${cp}.rebar.forceView.diag`, ['BMD', 'SFD'], { disabled: !fv.on }));
             if (kind === 1) el.appendChild(button('자동계산(철근직경 및 단수)', () => autoCalcPopup(ctx)));
+            if (kind === 1) el.appendChild(button('검토 N.G 보강', () => fixNgRebar(ctx), { title: '계산서 단면검토(휨·철근비·균열·전단철근 간격)에서 N.G 인 위치의 철근을 한 단계씩 키웁니다' }));
             el.appendChild(button('설계검토', () => designCheckPopup(ctx, curCycle(ctx), kind)));
         },
 
@@ -413,6 +414,32 @@ export function designCheckPopup(ctx, cyc, kind) {
 }
 
 // ── 팝업: 자동계산 ──────────────────────────────────────────────────
+
+/** 계산서 단면검토 기준으로 N.G 위치 보강 (calc/autoRebar.js) */
+async function fixNgRebar(ctx) {
+    let mod, lh;
+    try { mod = await import('../calc/autoRebar.js'); lh = await import('../calc/loadHelpers.js'); } catch (e) { alertBox('모듈을 불러올 수 없습니다: ' + e.message); return; }
+    const p = clone(store.project), c = p.culverts[ctx.ci];
+    let k = 0;
+    try {
+        const n = (lh.getChecks(p, c) || []).length;
+        for (let i = 0; i < n; i++) if (lh.checkCondition(p, c, i, 'calc').bi === ctx.bi) { k = i; break; }
+    } catch { k = 0; }
+    let r;
+    try { r = mod.autoMainRebar(p, c, k); } catch (e) { alertBox('보강 계산 오류: ' + e.message); return; }
+    if (r.bi !== ctx.bi) { alertBox(`이 블록(BLOCK${ctx.bi + 1})을 검토하는 검토단면이 없습니다.`); return; }
+    const main = c.rebar && c.rebar.main && c.rebar.main[r.bi];
+    const shear = c.rebar && c.rebar.shear && c.rebar.shear[r.bi];
+    store.transact(() => {
+        if (main) store.set(`${ctx.cp}.rebar.main.${r.bi}`, clone(main));
+        if (shear) store.set(`${ctx.cp}.rebar.shear.${r.bi}`, clone(shear));
+    });
+    const lines = r.changes.map(x => `${x.at} : ${x.member}-${x.face} ${x.cycle}C ${x.layer}단 ${x.piece + 1}번 ${x.from} → ${x.to}`);
+    for (const x of r.shearChanges || []) lines.push(`${x.at} : 전단철근 간격 ${x.from} → ${x.to} mm`);
+    const rem = r.remain.map(x => `${x.member} ${x.pos} ${x.face}`);
+    const nl = '\n';
+    alertBox((lines.length ? `보강 ${lines.length}건${nl}${lines.join(nl)}` : 'N.G 위치가 없습니다.') + (rem.length ? `${nl}${nl}남은 N.G (단면 또는 최대 직경 확인):${nl}${rem.join(nl)}` : ''), '검토 N.G 보강');
+}
 
 function autoCalcPopup(ctx) {
     const ap = `${ctx.cp}.rebar.autoCalc`;

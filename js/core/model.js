@@ -171,6 +171,35 @@ export function createProject() {
     };
 }
 
+/**
+ * 시작·새 프로젝트 예제 = createProject() + 기본 단면(2련 BOX)의 검토를 만족하는 배근.
+ * 강역 고려 해석에서 휨·철근비·균열·전단철근 간격 N.G 위치를 calc/autoRebar.js 로 보강한 뒤 좌우 대칭으로 맞춘 값.
+ * (단면·하중을 바꾸면 배근 화면의 '자동계산' 또는 '검토 N.G 보강'으로 다시 맞춘다)
+ */
+const EXAMPLE_MAIN = {
+    c1: { straight: { L1: {
+        top: { U: { n: 2, D: [2250, 5000], R: ['D22', 'D22', 'D22'], place: [true, true, true] }, L: { n: 1, D: [4750], R: ['D22', 'D22'], place: [true, true] } },
+        bottom: { U: { n: 1, D: [4750], R: ['D29', 'D29'], place: [true, true] } },
+        left: { I: { n: 0, D: [], R: ['D29'], place: [true] } },
+        right: { I: { n: 0, D: [], R: ['D29'], place: [true] } },
+    } } },
+    c2: { straight: { L1: {
+        top: { U: { n: 4, D: [1500, 1500, 3500, 1500], R: ['D22', 'D19', 'D22', 'D19', 'D22'], place: [true, false, true, false, true] } },
+    } } },
+};
+const EXAMPLE_WALL_SHEAR = { segs: [{ n: 1, s: 200 }, { n: 6, s: 150 }, { n: 10, s: 200 }, { n: 1, s: 300 }, { n: 6, s: 150 }] };
+
+export function exampleProject() {
+    const p = createProject();
+    const c = p.culverts[0];
+    c.rebar = { main: {}, shear: {} };
+    for (let bi = 0; bi < (c.blockCount || 1); bi++) {
+        c.rebar.main[bi] = clone(EXAMPLE_MAIN);
+        c.rebar.shear[bi] = { faces: { left: clone(EXAMPLE_WALL_SHEAR), right: clone(EXAMPLE_WALL_SHEAR) } };
+    }
+    return p;
+}
+
 // ── 조회 함수 ────────────────────────────────────────────────────────
 
 export const P = () => store.project;

@@ -1,7 +1,7 @@
 // main.js - 진입점: 파일(새로 만들기/열기/저장), 자동저장, 단축키
 
 import store from './core/store.js';
-import { createProject, normalizeProject, migrateLegacy, APP_VERSION } from './core/model.js';
+import { exampleProject, normalizeProject, migrateLegacy, APP_VERSION } from './core/model.js';
 import storage from './utils/storage.js';
 import { initShell, openScreen, viewCommand, toggleTree, dialogMax, setHint, updateTitle } from './ui/shell.js';
 import { confirmBox, alertBox, modal, h } from './ui/dom.js';
@@ -44,7 +44,7 @@ function boot() {
         const legacy = storage.load();
         if (legacy && legacy.sectionData) data = migrateLegacy(legacy);
     }
-    store.replace(data ? normalizeProject(data) : createProject());
+    store.replace(data ? normalizeProject(data) : exampleProject());
     window.__acuFileName = ((data && data.__fileName) || '제목없음.ecu').replace(/\.acu$/i, '.ecu');
 
     initShell();
@@ -88,7 +88,7 @@ async function newFile() {
     if (dirty && !(await confirmBox('현재 작업을 닫고 새 파일을 만듭니다.\n저장하지 않은 변경 내용은 사라집니다. 계속하시겠습니까?', '새로 만들기'))) return;
     fileHandle = null;
     window.__acuFileName = '제목없음.ecu';
-    store.replace(createProject());
+    store.replace(exampleProject());
     dirty = false;
     openScreen('projectInfo');
     setHint('새 프로젝트를 만들었습니다.');
