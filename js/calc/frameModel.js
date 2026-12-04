@@ -10,8 +10,10 @@ import { frameModel as groupDefs } from './loadHelpers.js';
 
 /**
  * opts: { E (kN/m²), springGap (m), wallSeg, kv (kN/m³), kvH (수평, 기본 kv/3),
- *         springMode: 'Spring'|'NLLink', wallKh (지진시 벽체 스프링 kN/m³), wallGap (m) }
+ *         springMode: 'Spring'|'NLLink', wallKh (지진시 벽체 스프링 kN/m³), wallGap (m),
+ *         rigid: rigidZone.rigidZones() 의 zones (강역: 분할점으로 넣고 그 구간 부재 강성을 RIGID 배) }
  */
+const RIGID = 1000;
 export function buildModel(c, bi = 0, opts = {}) {
     const fm = groupDefs(c, bi);
     const E = opts.E || 2.7e7;
@@ -32,7 +34,7 @@ export function buildModel(c, bi = 0, opts = {}) {
     const wallXs = fm.xs;                        // 벽 중심 x (m)
     const slabYs = fm.groups.filter(g => g.kind === 'slab').map(g => g.y);
     const divide = (a, b, breaks, step) => {
-        const pts = [a, b, ...breaks.filter(v => v > a + 1e-6 && v < b - 1e-6)].sort((p, q) => p - q);
+        const pts = [a, b, ...breaks.filter(v => v > a + 1e-6 && v < b - 1e-6)].sort((p, q) => p - q).filter((v, i, arr) => i === 0 || v - arr[i - 1] > 1e-6);
         const out = [];
         for (let i = 0; i < pts.length - 1; i++) {
             const n = Math.max(1, Math.ceil((pts[i + 1] - pts[i]) / step - 1e-9));
@@ -44,12 +46,16 @@ export function buildModel(c, bi = 0, opts = {}) {
     for (const g of fm.groups) {
         groups[g.id] = [];
         let pts;
-        if (g.kind === 'slab') pts = divide(0, g.L, wallXs, gap).map(x => [x, g.y]);
-        else pts = divide(g.y0, g.y1, slabYs, opts.wallSeg ? (g.y1 - g.y0) / opts.wallSeg : wallGap).map(y => [g.x, y]);
+        const rz = (opts.rigid || []).filter(z => z.gid === g.id);
+        const rzBreaks = rz.flatMap(z => [z.from, z.to]);
+        if (g.kind === 'slab') pts = divide(0, g.L, [...wallXs, ...rzBreaks], gap).map(x => [x, g.y]);
+        else pts = divide(g.y0, g.y1, [...slabYs, ...rzBreaks], opts.wallSeg ? (g.y1 - g.y0) / opts.wallSeg : wallGap).map(y => [g.x, y]);
         const ratio = g.colFactor || 1;
         for (let k = 0; k < pts.length - 1; k++) {
             const i = node(...pts[k]), j = node(...pts[k + 1]);
-            members.push({ i, j, E, A: g.t * ratio, I: Math.pow(g.t, 3) / 12 * ratio, h: g.t, group: g.id, alpha: 1.0e-5, s0: k === 0 ? 0 : null });
+            const mid = g.kind === 'slab' ? (pts[k][0] + pts[k + 1][0]) / 2 : (pts[k][1] + pts[k + 1][1]) / 2;
+            const rigid = rz.some(z => mid > z.from + 1e-9 && mid < z.to - 1e-9);
+            members.push({ i, j, E, A: g.t * ratio, I: Math.pow(g.t, 3) / 12 * ratio * (rigid ? RIGID : 1), h: g.t, group: g.id, alpha: 1.0e-5, s0: k === 0 ? 0 : null, ...(rigid ? { rigid: true } : {}) });
             groups[g.id].push(members.length - 1);
         }
     }

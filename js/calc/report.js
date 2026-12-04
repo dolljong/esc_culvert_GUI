@@ -14,6 +14,7 @@
 // 블록 형식: { t:'h1'|'h2'|'h3'|'p'|'eq'|'note', text } | { t:'table', head:[[cell]], rows:[[cell]] } | { t:'fig', no, title, drawing }
 //   cell = 문자열 | 숫자 | { v, cls:'ok'|'ng'|'num', cs, rs, dec }
 
+import { rigidZones } from './rigidZone.js';
 import { getDesign, culvertK, K0, KaRankine } from './design.js';
 import { loadCases } from './loads.js';
 import { combos as comboList, comboTable, COMBO_KINDS } from './combos.js';
@@ -248,6 +249,27 @@ function envDrawing(model, list, key, title) {
     return d;
 }
 
+/** 강역설정 (설계선택사항 '강역고려') — ACulvert '해석모델 및 단면제원 4) 강역설정' */
+function chRigid(rep, doc, x) {
+    doc.h2('강역설정');
+    if (rep.d.opt.rigid === false) { doc.p('강역을 고려하지 않음 (설계선택사항).'); return; }
+    let rz;
+    try { rz = rigidZones(rep.c, x.bi | 0); } catch (e) { doc.note('강역 계산 오류: ' + e.message); return; }
+    doc.eq('헌치 없음 : λ = D상대/2 − 0.25 × D자신,  헌치 있음 : λ = D상대/2 + a − D자신 × a / (2b)');
+    doc.eq('D자신 : 강역을 두는 부재 두께, D상대 : 만나는 부재 두께, a : 부재 방향 헌치 길이, b : 직각 방향 헌치 길이 (mm)');
+    let k = 0;
+    const rows = [];
+    for (const j of rz.joints) {
+        for (const l of j.lines) {
+            k++;
+            doc.eq(`(${k}) ${j.slab}·${j.wall} 절점 — ${l.member} : ${l.text}`);
+            rows.push([`${j.slab}·${j.wall}`, l.member, num(l.len, 0)]);
+        }
+    }
+    doc.table([['절점', '부재', '강역 길이 (mm)']], rows);
+    doc.note(`강역 구간 부재는 휨강성을 ${1000}배로 하여 모델링 (부재 길이의 1/2 이하).`);
+}
+
 function chAnalysis(rep, doc, x) {
     const df = x.df;
     if (!df) { doc.note('구조해석 오류: ' + (x.dfError || '해석 결과 없음')); return; }
@@ -261,6 +283,7 @@ function chAnalysis(rep, doc, x) {
         drawModel(dm, r.model, { nodeNo: true, memNo: false, restraint: true });
         doc.fig(dm, `해석모델 - ${x.name}`);
     } catch (e) { doc.note('모델도 오류: ' + e.message); }
+    chRigid(rep, doc, x);
     doc.h2('지반반력계수');
     doc.lines(r.kv.lines);
     doc.h2('부재력 집계 (설계단면력)');

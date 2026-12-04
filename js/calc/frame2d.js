@@ -11,6 +11,7 @@
 // 단위: kN, m. 모멘트 부호: 하면(부재 국부 +y 반대면) 인장 +.
 //   슬래브(왼→오): + = 하면 인장, 벽(아래→위): + = 우측면 인장.
 
+import { rigidZones } from './rigidZone.js';
 import { solve } from './frameSolver.js';
 import { buildModel, toSolverLoad, groupPath, locate } from './frameModel.js';
 import { loadCases } from './loads.js';
@@ -180,9 +181,12 @@ export function analyze(p, c, checkIndex = 0, opts = {}) {
     const seisCase = cases.find(cs => cs.seis && cs.seis.method === '응답변위법');
     // 이동하중은 위치별 결과를 중첩하므로 상시 지반은 선형 Spring 으로 모델링 (매뉴얼: 이동하중 선택시 SPRING)
     const staticMode = isMoving(d) ? 'Spring' : d.opt.soil2dStatic;
-    const model = withSupports(buildModel(c, cond.bi, { E, springGap: gap, wallGap, kv: sg.kv, springMode: staticMode, nlFix: d.opt.nlFix }), sg);
+    // 강역 (설계선택사항 '강역고려')
+    let rigid = null;
+    if (d.opt.rigid !== false) { try { rigid = rigidZones(c, cond.bi).zones; } catch { rigid = null; } }
+    const model = withSupports(buildModel(c, cond.bi, { E, springGap: gap, wallGap, kv: sg.kv, springMode: staticMode, nlFix: d.opt.nlFix, rigid }), sg);
     const modelEq = withSupports(buildModel(c, cond.bi, {
-        E, springGap: gap, wallGap, kv: sg.kvEq || sg.kv, springMode: d.opt.soil2dSeis, nlFix: d.opt.nlFix,
+        E, springGap: gap, wallGap, kv: sg.kvEq || sg.kv, springMode: d.opt.soil2dSeis, nlFix: d.opt.nlFix, rigid,
         wallKh: seisCase ? seisCase.seis.kh : 0,
         shearLambda: seisCase && d.opt.eqShearSpring ? (+d.opt.eqLambda || 1 / 3) : 0,
     }), sg);
