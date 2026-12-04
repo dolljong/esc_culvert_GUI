@@ -862,32 +862,25 @@ function rebarMatrix(sum, o, p) {
 }
 
 /**
- * 강종별 철근수량 총괄집계표 (ACulvert '철근수량 총괄집계표': (SD500) / (SD400) 표마다 직경별 NET · 할증 행).
- * 강종 = 부위의 항복강도: 접속슬래브 env.fyApproach, 그 외 env.fy.  열 = 본체 / 날개벽 / 접속슬래브 (있는 것만).
+ * 강종별 직경 x 열 철근수량표 (ACulvert '철근수량 집계표' 형식: (SD500) / (SD400) 표마다 직경별 NET · 할증 행, TOTAL).
+ * entries: [{ col, grade (fy), dia, n (kg), g (kg, 할증 포함) }], cols: 열 이름 순서
  */
-function rebarGradeSheet(sum, d) {
-    const env = (d && d.env) || {};
-    const fyOf = (cat) => (cat === '접속슬래브' ? +env.fyApproach || +env.fy || 400 : +env.fy || 400);
-    const colOf = (cat) => (BODY_CATS.includes(cat) ? '본체' : cat);
-    const cols = [];
+function gradeTable(id, name, entries, cols, fig) {
     const acc = new Map();   // grade → dia → col → { n, g }
-    for (const b of sum.blocks) for (const r of b.rows) {
-        const dk = normDia(r.dia);
+    for (const e of entries) {
+        const dk = normDia(e.dia);
         if (!dk) continue;
-        const col = colOf(r.cat);
-        if (!cols.includes(col)) cols.push(col);
-        const gk = `SD${fyOf(r.cat)}`;
+        const gk = `SD${e.grade}`;
         if (!acc.has(gk)) acc.set(gk, new Map());
         const m = acc.get(gk);
         if (!m.has(dk)) m.set(dk, new Map());
-        const e = m.get(dk).get(col) || { n: 0, g: 0 };
-        e.n += n0(r.weight); e.g += n0(r.weightF) || n0(r.weight);
-        m.get(dk).set(col, e);
+        const x = m.get(dk).get(e.col) || { n: 0, g: 0 };
+        x.n += n0(e.n); x.g += n0(e.g) || n0(e.n);
+        m.get(dk).set(e.col, x);
     }
-    const order = ['본체', '날개벽', '접속슬래브'];
-    cols.sort((a, b) => order.indexOf(a) - order.indexOf(b));
     const items = [];
     const grades = [...acc.keys()].sort((a, b) => parseInt(b.slice(2)) - parseInt(a.slice(2)));
+    const nz = (v) => (v ? v : null);
     for (const gk of grades) {
         const m = acc.get(gk);
         const tN = cols.map(() => 0), tG = cols.map(() => 0);
@@ -897,16 +890,64 @@ function rebarGradeSheet(sum, d) {
             vN.forEach((v, i) => { tN[i] += v; tG[i] += vG[i]; });
             const sN = vN.reduce((a, v) => a + v, 0), sG = vG.reduce((a, v) => a + v, 0);
             const pct = sN > 0 ? Math.round((sG / sN - 1) * 100) : 0;
-            const nz = (v) => (v ? v : null);
             const dl = diaLabel(dk, parseInt(gk.slice(2)));
             items.push({ key: `철근(${gk})|${dk}|NET|TON`, group: `철근 (${gk})`, spec: dl, sub: 'NET', unit: 'TON', vals: vN.map(nz), refs: cols.map(() => null), total: sN });
             items.push({ key: `철근(${gk})|${dk}|할증|TON`, group: `철근 (${gk})`, spec: dl, sub: `할증 ${pct}%`, unit: 'TON', vals: vG.map(nz), refs: cols.map(() => null), total: sG });
         }
-        items.push({ key: `철근(${gk})|TOTAL|NET|TON`, group: `철근 (${gk})`, spec: 'TOTAL', sub: 'NET', unit: 'TON', vals: tN.map(v => v || null), refs: cols.map(() => null), total: tN.reduce((a, v) => a + v, 0) });
-        items.push({ key: `철근(${gk})|TOTAL|할증|TON`, group: `철근 (${gk})`, spec: 'TOTAL', sub: '할증 포함', unit: 'TON', vals: tG.map(v => v || null), refs: cols.map(() => null), total: tG.reduce((a, v) => a + v, 0) });
+        items.push({ key: `철근(${gk})|TOTAL|NET|TON`, group: `철근 (${gk})`, spec: 'TOTAL', sub: 'NET', unit: 'TON', vals: tN.map(nz), refs: cols.map(() => null), total: tN.reduce((a, v) => a + v, 0) });
+        items.push({ key: `철근(${gk})|TOTAL|할증|TON`, group: `철근 (${gk})`, spec: 'TOTAL', sub: '할증 포함', unit: 'TON', vals: tG.map(nz), refs: cols.map(() => null), total: tG.reduce((a, v) => a + v, 0) });
     }
     const rows = items.map(r => [r.group, r.spec, r.sub, r.unit, ...r.vals.map(v => (v == null ? '-' : v)), r.total]);
-    return { id: 'c-grade', name: '철근수량 총괄집계표 (강종별)', kind: '집계', tab: '공통', cols, items, rows, fig: { type: 'rebar', bi: 0 } };
+    return { id, name, kind: '집계', tab: '공통', cols, items, rows, fig: fig || { type: 'rebar', bi: 0 } };
+}
+
+const WING_COLS = { SL: '시점좌측', SR: '시점우측', EL: '종점좌측', ER: '종점우측' };
+const WING_DESC = [[/^시점부\s*\(좌\)/, 'SL'], [/^시점부\s*\(우\)/, 'SR'], [/^종점부\s*\(좌\)/, 'EL'], [/^종점부\s*\(우\)/, 'ER']];
+
+/** 행의 부위 키: 날개벽 SL|SR|EL|ER, 접속슬래브 A0|A1.. (저장된 옛 행은 desc 로 판정) */
+function rowPart(r) {
+    if (r.part) return r.part;
+    if (r.cat === '날개벽') { const h = WING_DESC.find(([re]) => re.test(r.desc || '')); return h ? h[1] : 'SL'; }
+    if (r.cat === '접속슬래브') { const mm = /접속슬래브\s*(\d+)/.exec(r.desc || ''); return `A${mm ? +mm[1] - 1 : 0}`; }
+    return '';
+}
+
+/**
+ * 철근수량 집계표: 암거 (본체/날개벽/접속슬래브 열) + 부위별 (본체 = 블럭, 날개벽 = 시좌/시우/종좌/종우, 접속슬래브 = 번호).
+ * 강종: 본체·일체식 날개벽 env.fy, 옹벽식 날개벽 옹벽 fy, 접속슬래브 env.fyApproach.
+ */
+function rebarGradeSheets(sum, p, c, cname) {
+    const wtype = Object.fromEntries(installedWings(c).map(w => [w.key, w.type]));
+    const gradeOf = (r) => (r.cat === '접속슬래브' ? fyOfCat(p, '접속슬래브') : r.cat === '날개벽' && wtype[rowPart(r)] === '옹벽식' ? fyOfCat(p, '옹벽') : fyOfCat(p, ''));
+    const all = [], body = [], wing = [], appr = [];
+    for (const b of sum.blocks) for (const r of b.rows) {
+        if (!normDia(r.dia)) continue;
+        const e = { grade: gradeOf(r), dia: r.dia, n: r.weight, g: n0(r.weightF) || r.weight };
+        if (BODY_CATS.includes(r.cat)) { all.push({ ...e, col: '본체' }); body.push({ ...e, col: `블럭${b.bi + 1}` }); }
+        else if (r.cat === '날개벽') {
+            const k = rowPart(r);
+            const wt = wtype[k] || '날개벽';
+            all.push({ ...e, col: wt === '옹벽식' ? '옹벽식 날개벽' : '날개벽' });
+            wing.push({ ...e, col: WING_COLS[k] || k, wt });
+        } else if (r.cat === '접속슬래브') {
+            all.push({ ...e, col: '접속슬래브' });
+            appr.push({ ...e, col: `접속슬래브${+rowPart(r).slice(1) + 1}` });
+        }
+    }
+    const order = ['본체', '날개벽', '옹벽식 날개벽', '접속슬래브'];
+    const colsAll = order.filter(cl => all.some(e => e.col === cl));
+    const out = [gradeTable('c-grade', `${cname} 철근수량 집계표`, all, colsAll)];
+    out.push(gradeTable('c-part-body', '본체 철근수량 집계표', body, sum.blocks.map(b => `블럭${b.bi + 1}`)));
+    if (wing.length) {
+        const types = [...new Set(wing.map(e => e.wt))];
+        const nm = types.length === 1 && types[0] === '옹벽식' ? '옹벽식 날개벽' : types.length === 1 && types[0] === '일체식' ? '일체식 날개벽' : '날개벽';
+        out.push(gradeTable('c-part-wing', `${nm} 철근수량 집계표`, wing, Object.values(WING_COLS).filter(cl => wing.some(e => e.col === cl))));
+    }
+    if (appr.length) {
+        const cols = [...new Set(appr.map(e => e.col))].sort((a, b) => parseInt(a.replace(/\D/g, '')) - parseInt(b.replace(/\D/g, '')));
+        out.push(gradeTable('c-part-approach', '접속슬래브 철근수량 집계표', appr, cols));
+    }
+    return out;
 }
 
 // ── 토공 ─────────────────────────────────────────────────────────────
@@ -1168,11 +1209,12 @@ export function quantities(p, opts = {}) {
     sheets.push(cBody);
     const cMat = rebarMatrix(sum, o, p);
     sheets.push(cMat);
-    const cGrade = rebarGradeSheet(sum, d);
-    sheets.push(cGrade);
+    const gSheets = rebarGradeSheets(sum, p, c, cname);
+    const cGrade = gSheets[0];
+    sheets.push(...gSheets);
     const cTot = summarySheet('c-total', '공통수량 총괄집계표', '공통', [{ sheet: cBody, name: cname }], { type: 'rebar', bi: 0 });
     sheets.push(cTot);
-    const treeC = [{ id: 'c-body', label: cBody.name, kind: '집계', children: rSets.map(s => ({ id: s.id, label: s.name, kind: '산근' })) }, { id: 'c-matrix', label: '철근집계 (직경 x 부위)', kind: '집계', children: [] }, { id: 'c-grade', label: cGrade.name, kind: '집계', children: [] }];
+    const treeC = [{ id: 'c-body', label: cBody.name, kind: '집계', children: rSets.map(s => ({ id: s.id, label: s.name, kind: '산근' })) }, { id: 'c-matrix', label: '철근집계 (직경 x 부위)', kind: '집계', children: [] }, { id: 'c-grade', label: cGrade.name, kind: '집계', children: gSheets.slice(1).map(x => ({ id: x.id, label: x.name, kind: '집계' })) }];
 
     // ── 토공 ──
     let eSets = [];

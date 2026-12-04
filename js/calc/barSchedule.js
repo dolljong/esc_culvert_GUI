@@ -127,6 +127,7 @@ function rowBuilder(p, c, bi) {
         const row = {
             id, cat: o.cat, lock: false, desc: o.desc, mark, dia: o.dia, dims, lap: lp.lap, lapN: lp.lapN,
             shape: o.shape || 1, count: Math.round(o.count), factor: wasteFactor(ws, o.dia, !!o.main), vars: o.vars || {}, main: !!o.main,
+            ...(o.part ? { part: o.part } : {}),
             ...(o.arc ? { arc: Math.round(o.arc) } : {}),
             ...(o.pts ? { pts: o.pts } : {}),
         };
@@ -296,14 +297,14 @@ export function generateRows(p, c, bi = 0) {
     try { for (const o of etcBars(p, c, bi)) B.add({ cat: '암거기타', ...o }); } catch (e) { console.warn('[barSchedule] 기타', e); }
     try { beamColRows(p, c, bi, B, g); } catch (e) { console.warn('[barSchedule] 보기둥', e); }
     try {
-        for (const w of installedWings(c)) if (wingBlock(c, w.key) === bi) for (const o of wingBars(p, c, w.key)) B.add({ cat: '날개벽', ...o });
+        for (const w of installedWings(c)) if (wingBlock(c, w.key) === bi) for (const o of wingBars(p, c, w.key)) B.add({ cat: '날개벽', part: w.key, ...o });
     } catch (e) { console.warn('[barSchedule] 날개벽', e); }
     try {
         if (hasApproach(c)) {
             const nb = blocks(c).length;
             getApproach(c).list.forEach((a, i) => {
                 const b = Math.max(0, Math.min(nb - 1, ((a.s && a.s.ref) | 0) - 1));
-                if (b === bi) for (const o of approachBars(p, c, i)) B.add({ cat: '접속슬래브', ...o });
+                if (b === bi) for (const o of approachBars(p, c, i)) B.add({ cat: '접속슬래브', part: `A${i}`, ...o });
             });
         }
     } catch (e) { console.warn('[barSchedule] 접속슬래브', e); }
