@@ -18,8 +18,8 @@
 import { getDesign, K0, KaRankine, KaCoulomb, KaeMO, KpRankine, deltaValue } from './design.js';
 import { wallSection, defaultWallDim, defaultWingPosFor, WING_NAMES } from './wingGeom.js';
 import { polyArea, polyCentroid } from './sectionGeom.js';
-import { allowableBearing, phiFromN } from './bearing.js';
-import { checkMember, requiredAs } from './rcDesign.js';
+import { allowableBearing, phiFromN, verticalSubgrade, deformationModulus } from './bearing.js';
+import { checkMember, requiredAs, concreteEc, shrinkageRatio } from './rcDesign.js';
 import { barArea, barD } from './rebar.js';
 import { Drawing, COLOR } from '../cad/drawing.js';
 import { drawingToSvg } from '../draw/svgExport.js';
@@ -410,7 +410,8 @@ function earthPressure(G, P, uPlane, yBase, delta, deltaE, kh) {
     const { gamma, phi, q, method, seisMethod, earthP } = P;
     const beta = G.beta;
     const lines = [];
-    const out = { H, K: 0, Ph: 0, Pv: 0, yP: H / 3, Pqh: 0, Pqv: 0, yq: H / 2, dPh: 0, dPv: 0, yE: 0.6 * H, KAE: 0, qEq: 0, lines };
+    const out = { H, K: 0, Ph: 0, Pv: 0, yP: H / 3, Pqh: 0, Pqv: 0, yq: H / 2, dPh: 0, dPv: 0, yE: 0.6 * H, KAE: 0, qEq: 0, lines,
+        phi, alpha: beta, delta, deltaE, kh, theta: kh > 0 ? Math.atan(kh) / RAD : 0, omega: null, omegaE: null, incl: 0, method: earthP === '정지' ? '정지토압' : method, seisMethod };
     if (H <= 1e-6) return out;
     const wedge = (dlt, khv, qq) => trialWedge(G, uPlane, yBase, phi, dlt, gamma, qq, khv);
     let incl = 0;   // 토압 경사각 (수평에서)
@@ -422,7 +423,7 @@ function earthPressure(G, P, uPlane, yBase, delta, deltaE, kh) {
         lines.push(`Coulomb 주동토압계수 Ka = ${f3(out.K)} (φ=${phi}°, δ=${f2(delta)}°, β=${f2(beta)}°)`);
     } else if (method === '시행쐐기토압') {
         const w0 = wedge(delta, 0, 0);
-        out.K = 2 * w0.P / (gamma * H * H); incl = delta;
+        out.K = 2 * w0.P / (gamma * H * H); incl = delta; out.omega = w0.w;
         lines.push(`시행쐐기: 최대 토압 P = ${f2(w0.P)} kN (활동면각 ω = ${f2(w0.w)}°), 등가 K = ${f3(out.K)}`);
     } else {
         out.K = KaRankine(phi, beta); incl = beta;
@@ -436,20 +437,24 @@ function earthPressure(G, P, uPlane, yBase, delta, deltaE, kh) {
         out.qEq = gamma * s / n;
         if (out.qEq > 1e-6) lines.push(`배면 성토 등가상재하중 qe = γ·Δh(평균) = ${f2(out.qEq)} kN/m² (토압으로 취급)`);
     }
+    out.incl = incl;
     const P0 = 0.5 * gamma * H * H * out.K + out.K * out.qEq * H;
+    out.P0 = P0; out.Pq = 0;
     out.Ph = P0 * Math.cos(incl * RAD); out.Pv = P0 * Math.sin(incl * RAD);
     out.yP = (0.5 * gamma * H * H * out.K * H / 3 + out.K * out.qEq * H * H / 2) / (P0 || 1);
     // 상재하중
     let Pq;
     if (method === '시행쐐기토압' && earthP !== '정지') Pq = wedge(delta, 0, q).P - wedge(delta, 0, 0).P;
     else Pq = out.K * q * H;
+    out.Pq = Pq;
     out.Pqh = Pq * Math.cos(incl * RAD); out.Pqv = Pq * Math.sin(incl * RAD);
     // 지진시 토압 증분
     if (kh > 0) {
         let dP;
         if (seisMethod === '시행쐐기토압') {
             dP = wedge(deltaE, kh, q).P - wedge(deltaE, 0, q).P;
-            out.KAE = 2 * wedge(deltaE, kh, 0).P / (gamma * H * H);
+            const wE = wedge(deltaE, kh, 0);
+            out.KAE = 2 * wE.P / (gamma * H * H); out.omegaE = wE.w;
             lines.push(`지진시 시행쐐기 (kh=${f3(kh)}): 등가 KAE = ${f3(out.KAE)}, 증분 ΔPAE = ${f2(dP)} kN`);
         } else {
             out.KAE = KaeMO(phi, deltaE, beta, 0, kh, 0);
@@ -458,6 +463,7 @@ function earthPressure(G, P, uPlane, yBase, delta, deltaE, kh) {
             dP = (out.KAE - KA) * (0.5 * gamma * H * H + (q + out.qEq) * H);
             lines.push(`Mononobe-Okabe KAE = ${f3(out.KAE)} (kh=${f3(kh)}, δ=${f2(deltaE)}°), KA = ${f3(KA)}, ΔPAE = (KAE−KA)(½γH² + qH) = ${f2(dP)} kN`);
         }
+        out.dP = Math.max(0, dP);
         out.dPh = Math.max(0, dP) * Math.cos(deltaE * RAD); out.dPv = Math.max(0, dP) * Math.sin(deltaE * RAD);
     }
     return out;
@@ -533,6 +539,8 @@ function params(p) {
             phi: phiF, gEmbed: n0(w.gEmbed) || 19, Df: n0(w.Df), type: w.foundType || '직접기초', rubbleT: n0(w.rubbleT),
         },
         seisOn: !!seis.on, A: n0(seis.A), kh: seis.on ? 0.5 * n0(seis.A) : 0,
+        Ec: n0(w.Ec) || (n0(d.env.Ec) && n0(d.env.fck) === (n0(w.fck) || 24) ? n0(d.env.Ec) : concreteEc(n0(w.fck) || 24, d.env.kci)),
+        Eo: deformationModulus(n0(w.Eo), 2800, n0(w.Nfound)),
         heelMoment: w.heelMoment || '벽체하단의 모멘트적용',
         shearToe: w.shearToe || '저판유효깊이(d)의 1/2 떨어진 지점', shearHeel: w.shearHeel || '저판벽체연단지점',
         ratioWall: n0(w.ratioWall) || 0.0015, ratioFoot: n0(w.ratioFoot) || 0.0015,
@@ -603,19 +611,20 @@ function stabilityCheck(G, P, items, row, use, wingLen) {
     // 지지력
     const rc = reaction(G.B, S.V, xr);
     const qmax = Math.max(rc.q1, rc.q2);
-    let qa, qaLine;
+    let qa, qaLine, ab = null, Be = G.B;
     if (F.qu > 0) { qa = F.qu / (seis ? 2 : 3); qaLine = `qa = qu/${seis ? 2 : 3} = ${f2(qa)}`; }
     else {
-        const Be = Math.max(0.1, G.B - 2 * Math.abs(e));
-        const ab = allowableBearing({ method: /식$/.test(F.method) ? F.method : `${F.method} 식`, B: Be, L: Math.max(Be, wingLen), Df: F.Df, g1: F.gamma, g2: F.gEmbed, c: F.c, phi: F.phi, cap: F.qaMax });
+        Be = Math.max(0.1, G.B - 2 * Math.abs(e));
+        ab = allowableBearing({ method: /식$/.test(F.method) ? F.method : `${F.method} 식`, B: Be, L: Math.max(Be, wingLen), Df: F.Df, g1: F.gamma, g2: F.gEmbed, c: F.c, phi: F.phi, cap: F.qaMax });
         qa = seis ? ab.qaE : ab.qaN;
         qaLine = `${ab.method} B'=${f3(Be)} m: qu = ${f2(ab.qu)}, qa = ${f2(qa)} kN/m²${ab.capped ? ` (상한 ${F.qaMax})` : ''}`;
     }
     const fsO = seis ? P.fs.overE : P.fs.overN, fsS = seis ? P.fs.slideE : P.fs.slideN;
     return {
         name: row.name, seis, f, ...S, FSo, fsO, okO: FSo >= fsO, e, eAllow, okE: Math.abs(e) <= eAllow,
-        mu, Pp, Hr, FSs, fsS, okS: FSs >= fsS, q1: rc.q1, q2: rc.q2, qmax, qa, qaLine, okB: qmax <= qa,
-        ok: FSo >= fsO && FSs >= fsS && qmax <= qa,
+        mu, Pp, Hr, FSs, fsS, okS: FSs >= fsS, q1: rc.q1, q2: rc.q2, qmax, qmin: Math.min(rc.q1, rc.q2), Lc: rc.Lc || null, qa, qaLine, ab, Be, okB: qmax <= qa,
+        xr, M: S.Mr - S.Mo, Mc: S.V * e,
+        ok: FSo >= fsO && Math.abs(e) <= eAllow && FSs >= fsS && qmax <= qa,
     };
 }
 
@@ -703,6 +712,7 @@ function designMember(P, name, t, env, svc, ratio, given) {
     return {
         name, h, d, Mu, Vu, Pu, Ms: Math.abs(svc || 0), combo: env.combo, comboV: env.comboV, rebar: rb, AsReq, AsNeed, AsMinRatio: ratio * b * h,
         phiMn: chk.phiMn_kNm, sfM: chk.sfM, okM: chk.okM && rb.As >= AsNeed - 1e-6, phiVc: chk.shear.phiVc / 1e3, okV: chk.okV, crack: chk.crack, okCrack,
+        flex: chk.flexure, shear: chk.shear, pm: !!chk.pm, phiMn0: chk.flexure.phiMn / 1e6, rhoMinUsed: rhoMin, shrink: shrinkageRatio(P.fy), cover: COVER, nBars: 1000 / rb.ctc, okRho: chk.okRho,
         ok: chk.okM && chk.okV && okCrack && rb.As >= AsNeed - 1e-6,
     };
 }
@@ -768,9 +778,19 @@ export function wallDesign(p, c, wingId) {
         }
         if (envU.toe) members.push(designMember(P, '앞굽', envU.toe.t, envU.toe, envS.toe && envS.toe.M, P.ratioFoot, rebarIn.toe));
         const ok = stability.every(s => s.ok) && members.every(m => m.ok);
+        // 토압계수 비교 (안정검토: 뒷굽 끝 가상배면, 벽체설계: 벽체 배면 기초 상단)
+        const kStab = F.earth;
+        const kWall = earthPressure(G, P, 0, G.yJ, P.delta.wallN, P.delta.wallE, P.kh);
+        // 확대기초 강체 검토 βλ ≤ 1 (도로교설계기준 5.4.5.2)
+        const hAvg = ((G.BF1 + G.BF2) / 2 * G.B2 + G.yJ * G.B3 + (G.BB1 + G.BB2) / 2 * G.B1) / (G.B || 1);
+        const kv = verticalSubgrade(P.Eo, G.B, 1);
+        const Ekn = P.Ec * 1000;
+        const betaR = Math.pow(3 * kv / (Ekn * hAvg ** 3), 0.25);
+        const lam = Math.min(Math.max(G.B1, G.B2), G.B / 2);
+        const rigid = { kv, kv0: P.Eo / 0.3, Eo: P.Eo, B: G.B, L: 1, E: Ekn, h: hAvg, beta: betaR, lambda: lam, b: Math.max(G.B1, G.B2), heelGov: G.B2 >= G.B1, val: betaR * lam, ok: betaR * lam <= 1 };
         return {
-            label, row: r, ok,
-            geom: { B: G.B, WH: G.WH, hStem: G.hStem, B1: G.B1, B2: G.B2, B3: G.B3, BF1: G.BF1, BB1: G.BB1, beta: G.beta, key: !!G.s.key },
+            label, row: r, ok, kStab, kWall, rigid,
+            geom: { B: G.B, WH: G.WH, hStem: G.hStem, B1: G.B1, B2: G.B2, B3: G.B3, BF1: G.BF1, BB1: G.BB1, beta: G.beta, alpha: G.beta, SH: G.SH, inf: G.inf, key: !!G.s.key },
             conc: F.conc, soil: F.soil, weight: F.weight, earth: F.earth, items: F.items, stability, members,
         };
     });
