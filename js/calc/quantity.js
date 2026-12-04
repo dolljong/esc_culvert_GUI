@@ -23,7 +23,7 @@ import { installedWings, integralElevation, wallSection, defaultWallDim, default
 import { getApproach, approachSection, approachPlan } from './approachGeom.js';
 import { hasApproach, approachDims } from './approachRebar.js';
 import { getParapet, parapetSide, parapetApplicable } from './parapetGeom.js';
-import { excavationAt, getEarthwork } from './earthwork.js';
+import { excavationAt, getEarthwork, digStages } from './earthwork.js';
 import { scheduleSummary } from './barSchedule.js';
 import { normDia, barInfo, DIAS, diaLabel, fyOfCat } from './rebar.js';
 import { getDesign } from './design.js';
@@ -161,7 +161,7 @@ export const circled = (k) => (k >= 1 && k <= 50 ? [...CIRCLED][k - 1] : `(${k})
 export const GROUP_ORDER = [
     '콘크리트', '콘크리트 타설', '거푸집', '동바리', '비계', '스페이서', '다웰바', '시공이음 면정리', '팽창성 지수재', '지수판', '실런트',
     '스티로폼', '아스팔트 방수', '보호몰탈', 'PVC Pipe', '부직포', '철근', '철근가공,조립',
-    '터파기', '되메우기', '잔토처리', '가시설', '기초잡석', '잡석채움',
+    '터파기', '되메우기', '유용토', '잔토처리', '가시설', '기초잡석', '잡석채움',
 ];
 const gIdx = (g) => { const i = GROUP_ORDER.indexOf(g); return i < 0 ? 999 : i; };
 export const itemKey = (d) => `${d.group}|${d.spec || ''}|${d.sub || ''}|${d.unit || ''}`;
@@ -196,7 +196,7 @@ class QSet {
     toSheet() {
         const rows = [];
         for (const it of this.items) {
-            rows.push([`${it.no}. ${it.group}`, '', it.sub ? `[${it.sub}]` : '', '', '']);
+            rows.push([`${it.no}. ${it.group}`, '', it.sub ? (it.group === '터파기' ? `(${it.sub})` : `[${it.sub}]`) : '', '', '']);
             let first = true;
             for (const cp of it.caps) {
                 rows.push([first && it.spec ? `(${it.spec})` : '', '', cp.cap, '', '']);
@@ -935,13 +935,41 @@ export function earthSection(p, c, bi, sta) {
     }
     if (!layers.length && poly.length) bands.push({ name: '토사', ylo: -Infinity, yhi: yG, area: polyArea(poly) });
     const excArea = bands.reduce((s, b) => s + b.area, 0);
+    // 지층 × 굴착깊이 구간 (지표에서 최초굴착·단위굴착 깊이로 나눔, ACulvert '터파기 (0 ~ 4m)')
+    const depthBands = [];
+    const dz = depthZones(getEarthwork(c), yG - yB);
+    for (const bd of bands) {
+        for (const z of dz) {
+            const lo = Math.max(bd.ylo, yG - z.d1), hi = Math.min(bd.yhi, yG - z.d0);
+            if (hi <= lo) continue;
+            const area = poly.length ? clipBandArea(poly, lo, hi) : 0;
+            if (area > 1e-6) depthBands.push({ name: bd.name, depth: z.label, d0: z.d0, area });
+        }
+    }
     // 구조물 (지표 아래) 면적
     const solids = [g.kind === 'DOUBLE' ? g.outer : [[0, 0], [g.W, 0], [g.W, g.Htot], [0, g.Htot]]];
     if (g.antiFloat) solids.push(g.antiFloat.left, g.antiFloat.right);
     if (g.lean) solids.push(g.lean.poly);
     const structArea = solids.reduce((s, pl) => s + clipBandArea(pl, Math.max(yB, -Infinity), yG), 0);
     const sideH = (s) => (s && s.type === '가시설' ? (yG - yB + (s.embed || 0)) : 0);
-    return { ex, g, poly, bands, excArea, structArea, backArea: Math.max(0, excArea - structArea), yB, yG, shoreL: sideH(ex.left), shoreR: sideH(ex.right), sta };
+    return { ex, g, poly, bands, depthBands, depthZones: dz, excArea, structArea, backArea: Math.max(0, excArea - structArea), yB, yG, shoreL: sideH(ex.left), shoreR: sideH(ex.right), sta };
+}
+
+/** 굴착깊이 구간 [{ d0, d1 (mm), label '0 ~ 4m' }] (마지막 구간은 바닥까지) */
+export function depthZones(ew, depth) {
+    const st = depth > 0 ? digStages(ew, depth) : [];
+    const out = [];
+    let d0 = 0;
+    const fm = (v) => String(+(v / 1000).toFixed(2));
+    for (let i = 0; i < st.length; i++) {
+        // 라벨은 굴착 단계 경계 (깊이 끝이 아닌 단계 깊이): 마지막 구간도 단계 깊이로 표기
+        const f = n0(ew.dig.first), u = n0(ew.dig.unit);
+        const nominal = i === 0 ? (f > 0 ? f : st[0]) : (f > 0 ? f : 0) + i * u;
+        out.push({ d0, d1: i === st.length - 1 ? Infinity : st[i], label: `${fm(d0)} ~ ${fm(Math.max(nominal, st[i]))}m` });
+        d0 = st[i];
+    }
+    if (!out.length) out.push({ d0: 0, d1: Infinity, label: `0 ~ ${fm(n0(ew.dig.first) || 4000)}m` });
+    return out;
 }
 
 /** 끝단 경사부: 단면 sc(earthSection) 의 상·하단 폭과 깊이, 이격거리·경사비로 연장 */
@@ -971,16 +999,25 @@ function earthBlock(ctx, b) {
     const s0 = earthSection(p, c, b.index, b.sta0), s1 = earthSection(p, c, b.index, b.sta1);
     const Lm = f3(b.length);
     const cap = `(STA. ${fmtSta(b.sta0)} ~ STA. ${fmtSta(b.sta1)})`;
-    const names = [];
-    for (const bd of [...s0.bands, ...s1.bands]) if (!names.includes(bd.name)) names.push(bd.name);
+    // 1. 터파기: 지층 × 굴착깊이 구간
+    const keys = [];
+    for (const bd of [...s0.depthBands, ...s1.depthBands]) if (!keys.some(q => q.name === bd.name && q.depth === bd.depth)) keys.push(bd);
+    keys.sort((a, b) => a.d0 - b.d0);
     const exc = [];
-    for (const nm of names) {
-        const a0 = (s0.bands.find(x => x.name === nm) || { area: 0 }).area / 1e6;
-        const a1 = (s1.bands.find(x => x.name === nm) || { area: 0 }).area / 1e6;
+    const excBy = new Map();
+    const addExc = (name, depth, cp, expr) => {
+        const v = S.add({ group: '터파기', spec: name, sub: depth, unit: 'm³' }, cp, expr);
+        exc.push(v);
+        excBy.set(name, (excBy.get(name) || 0) + v);
+    };
+    for (const k of keys) {
+        const ar = (sc) => (sc.depthBands.find(x => x.name === k.name && x.depth === k.depth) || { area: 0 }).area / 1e6;
+        const a0 = ar(s0), a1 = ar(s1);
         if (a0 + a1 < 1e-6) continue;
-        exc.push(S.add({ group: '터파기', spec: nm, unit: 'm³' }, cap, `(${f3(a0)} + ${f3(a1)}) / 2 x ${Lm}`));
+        addExc(k.name, k.depth, cap, `(${f3(a0)} + ${f3(a1)}) / 2 x ${Lm}`);
     }
     // 암거 시·종점 끝단의 종방향 경사부 (ACulvert: (상단폭 × 상단연장 + 하단폭 × 하단연장)/2 × 깊이, 연장 = 이격거리 + 경사비 × 깊이)
+    // 굴착깊이 구간마다 그 구간 위·아래의 폭·연장으로 나눠 계산 (한 구간이면 ACulvert 식과 같음)
     const endMode = o.earthEnds || '양단';
     const ends = [];
     if (endMode !== '없음' && b.index === 0) ends.push(['시점', s0]);
@@ -988,15 +1025,40 @@ function earthBlock(ctx, b) {
     for (const [lab, sc] of ends) {
         const pc = endPiece(c, sc);
         if (!pc) continue;
-        exc.push(S.add({ group: '터파기', spec: pc.name, unit: 'm³' }, `(${lab})`,
-            `(${f3(pc.wt / 1000)} x ${f3(pc.lt / 1000)} + ${f3(pc.wb / 1000)} x ${f3(pc.lb / 1000)}) / 2 x ${f3(pc.h / 1000)}`));
+        // 깊이 경계 = 굴착깊이 구간 + 지층 경계 (지표에서 mm)
+        const cuts = new Set([0, pc.h]);
+        for (const z of sc.depthZones) if (z.d0 > 0 && z.d0 < pc.h) cuts.add(z.d0);
+        for (const bd of sc.bands) { const d = sc.yG - bd.ylo; if (isFinite(d) && d > 1e-6 && d < pc.h - 1e-6) cuts.add(d); }
+        const cs = [...cuts].sort((x, y) => x - y);
+        const at = (d) => ({ w: pc.wt + (pc.wb - pc.wt) * d / pc.h, l: pc.lt + (pc.lb - pc.lt) * d / pc.h });
+        for (let q = 0; q + 1 < cs.length; q++) {
+            const d0 = cs[q], d1 = cs[q + 1];
+            if (d1 - d0 < 1) continue;
+            const ym = sc.yG - (d0 + d1) / 2;
+            const bd = sc.bands.find(x => ym >= x.ylo && ym <= x.yhi);
+            const z = sc.depthZones.find(x => (d0 + d1) / 2 >= x.d0 && (d0 + d1) / 2 < x.d1) || sc.depthZones[sc.depthZones.length - 1];
+            const A = at(d0), B = at(d1);
+            addExc(bd ? bd.name : pc.name, z.label, `(${lab})`,
+                `(${f3(A.w / 1000)} x ${f3(A.l / 1000)} + ${f3(B.w / 1000)} x ${f3(B.l / 1000)}) / 2 x ${f3((d1 - d0) / 1000)}`);
+        }
     }
-    const back = S.add({ group: '되메우기', unit: 'm³' }, cap, `(${f3(s0.backArea / 1e6)} + ${f3(s1.backArea / 1e6)}) / 2 x ${Lm}`,
-        { text: `{(${f3(s0.excArea / 1e6)} - ${f3(s0.structArea / 1e6)}) + (${f3(s1.excArea / 1e6)} - ${f3(s1.structArea / 1e6)})} / 2 x ${Lm}` });
-    // 끝단 경사부는 구조물이 없으므로 모두 되메우기
-    let backEnd = 0;
-    for (const [lab, sc] of ends) { const pc = endPiece(c, sc); if (pc) backEnd += S.add({ group: '되메우기', unit: 'm³' }, `(${lab} 끝단 경사부)`, `(${f3(pc.wt / 1000)} x ${f3(pc.lt / 1000)} + ${f3(pc.wb / 1000)} x ${f3(pc.lb / 1000)}) / 2 x ${f3(pc.h / 1000)}`); }
-    if (exc.length) S.add({ group: '잔토처리', unit: 'm³' }, '(터파기 - 되메우기)', `${exc.map(f3).join(' + ')} - ${f3(back)}${backEnd ? ` - ${f3(backEnd)}` : ''}`);
+    // 2. 되메우기 = 터파기 − 지반선 이하의 구체 (ACulvert: 구체공제 행 + 터파기 행)
+    let back = 0;
+    if (exc.length) {
+        back += S.add({ group: '되메우기', unit: 'm³' }, '(구체공제)', `-((${f3(s0.structArea / 1e6)} + ${f3(s1.structArea / 1e6)}) / 2 x ${Lm})`);
+        back += S.add({ group: '되메우기', unit: 'm³' }, '(터파기)', exc.map(f3).join(' + '));
+    }
+    // 3. 유용토 = 터파기 − 되메우기 (지층별: 구체공제를 지층별 터파기 비율로 나눔)
+    if (exc.length) {
+        const tot = [...excBy.values()].reduce((a, v) => a + v, 0);
+        const ded = tot - back;
+        for (const [nm, v] of excBy) {
+            const share = tot > 0 ? ded * v / tot : 0;
+            if (share < 1e-9) continue;
+            S.add({ group: '유용토', spec: nm, unit: 'm³' }, '(터파기 - 되메우기)',
+                excBy.size === 1 ? `${f3(v)} - ${f3(back)}` : `${f3(v)} - ${f3(v - share)}`);
+        }
+    }
     for (const [side, k] of [['좌측', 'shoreL'], ['우측', 'shoreR']]) {
         if (s0[k] > 0 || s1[k] > 0) S.add({ group: '가시설', spec: 'H-Pile + 토류판', unit: 'm²' }, `(${side})`, `(${m(s0[k])} + ${m(s1[k])}) / 2 x ${Lm}`);
     }
@@ -1107,7 +1169,7 @@ export function quantities(p, opts = {}) {
         rebarNet: sum.total.net / K, rebarGross: sum.total.gross / K,
         excavation: sumGroup(eTot, '터파기'),
         backfill: sumGroup(eTot, '되메우기'),
-        surplus: sumGroup(eTot, '잔토처리'),
+        surplus: sumGroup(eTot, '유용토'),
         length: bl.reduce((s, b) => s + b.length, 0),
     };
     const map = new Map(sheets.map(s => [s.id, s]));
