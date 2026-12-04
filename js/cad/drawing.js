@@ -187,7 +187,7 @@ export class Drawing {
     bubble(x, y, str, opt = {}) {
         const r = opt.r || this.textHeight * 0.7;
         this.circle(x, y, r, { color: opt.color ?? 2, layer: opt.layer || 'MARK' });
-        this.text(x, y, str, { color: opt.textColor ?? opt.color ?? 2, h: r * 1.0, valign: 'middle', layer: opt.layer || 'MARK' });
+        this.text(x, y, str, { color: opt.textColor ?? opt.color ?? 2, h: r * Math.min(1, 3.2 / Math.max(1, String(str).length)), valign: 'middle', layer: opt.layer || 'MARK' });
     }
 
     /**

@@ -32,7 +32,7 @@ import { drawCulvertPlan, drawCenterLine, drawProfile } from '../draw/planDraw.j
 import { drawBars, drawBarMarks, drawSpliceTicks, drawDots, drawForceDiagram, drawHaunchBars, BAR_COLOR, OTHER_COLOR } from '../draw/rebarDraw.js';
 import { groupShapes, drawBarShapeGroup } from '../draw/barShapes.js';
 import { drawWingsPlan, drawWallPlan, drawIntegralElevation, drawIntegralSection, drawWallSection, drawWallElevation } from '../draw/wingDraw.js';
-import { mainBarLayout, getSettings, cyclesOf, getRebarCommon, materials, normDia, DIAS, barD, hText, fyOfCat } from './rebar.js';
+import { mainBarLayout, getSettings, cyclesOf, zonesOf, getRebarCommon, materials, normDia, DIAS, barD, hText, fyOfCat } from './rebar.js';
 import { horzLayout, horzMarks } from './rebarHorz.js';
 import { shearLayout } from './shearBars.js';
 import { scheduleRows } from './barSchedule.js';
@@ -43,6 +43,7 @@ import { getApproach, approachPlan, approachSection } from './approachGeom.js';
 import { hasApproach, getApproachRebar, approachDims, bracketBars } from './approachRebar.js';
 import { getParapet, parapetSide, parapetApplicable } from './parapetGeom.js';
 import { loadFrame, memberForces } from './rebarForces.js';
+import { blockFrame, zoneSin, planCounts } from './rebarPlan.js';
 
 // 화면 모듈에만 있는 그리기 함수 (없으면 해당 도면 생략)
 const SCR = {};
@@ -683,17 +684,72 @@ function earthView(p, c, Sg) {
 
 // ── 구조도 뷰 ────────────────────────────────────────────────────────
 
-function mainAssemblyView(p, c, bi, cyc, Ss) {
+/** 도면 x 좌표만 k 배 (사각 단면: 경사 이음선을 따라 자른 단면 = 직각 단면 폭 / sinθ) */
+function scaleXDrawing(d, k) {
+    if (Math.abs(k - 1) < 1e-9) return d;
+    for (const e of d.entities) {
+        switch (e.type) {
+            case 'line': e.x1 *= k; e.x2 *= k; break;
+            case 'pline': case 'hatch': e.pts = e.pts.map(q => [q[0] * k, q[1]]); break;
+            case 'circle': case 'arc': e.cx *= k; break;
+            case 'text': e.x *= k; break;
+        }
+    }
+    return d;
+}
+
+const polyLen = (pts) => pts.reduce((a, q, i) => (i ? a + Math.hypot(q[0] - pts[i - 1][0], q[1] - pts[i - 1][1]) : 0), 0);
+
+/**
+ * 주철근 조립도. zone = 'straight' | 'start'(시점경사) | 'end'(종점경사)
+ * 경사 구간은 이음선과 평행하게 놓인 철근이므로 단면 폭을 1/sinθ 로 늘려 그리고, 기호는 재료표와 같이 -1 / -2 를 붙인다.
+ */
+function mainAssemblyView(p, c, bi, cyc, Ss, zone = 'straight') {
     const s = Ss.scales.main;
     const d = vd(s);
+    const sn = zone === 'straight' ? 1 : zoneSin(blockFrame(c, bi), zone);
+    const k = sn > 0.05 ? 1 / sn : 1;
     drawSection(d, c, bi, { simple: true });
-    const lay = mainBarLayout(p, c, bi, { cycles: [cyc] });
+    const lay = mainBarLayout(p, c, bi, { cycles: [cyc], zone });
+    if (zone !== 'straight') {
+        const suf = zone === 'start' ? '-1' : '-2';
+        for (const b of lay.bars) {
+            if (b.mark) b.mark = b.mark + suf;
+            if (Array.isArray(b.pts) && b.pts.length > 1 && isFinite(b.length)) {
+                const L0 = polyLen(b.pts), L1 = polyLen(b.pts.map(q => [q[0] * k, q[1]]));
+                b.length = Math.round(b.length + (L1 - L0));
+            }
+        }
+    }
     drawBars(d, lay, lay.bars, { color: BAR_COLOR });
     drawSpliceTicks(d, lay, lay.splices);
     drawBarMarks(d, lay, lay.bars.filter(b => b.layer === 1 || b.piece === 0));
     if (cyc === 1) drawHaunchBars(d, p, c, bi, 1);
     if (!Ss.show.barLen) d.entities = d.entities.filter(e => !(e.type === 'text' && /^L=/.test(e.str)));
-    return view(d, s, `주철근 조립도 (${cyc}CYCLE)`);
+    scaleXDrawing(d, k);
+    const ctc = mainCtc(p, c, bi);
+    const zt = zone === 'start' ? ' : 시점경사' : zone === 'end' ? ' : 종점경사' : '';
+    return view(d, s, `CYCLE - ${cyc}${ctc ? `(@${ctc})` : ''}${zt}`);
+}
+
+/** 주철근 기본 간격 (철근 배치 직구간 첫 간격, 없으면 배근 설정 ctc) */
+function mainCtc(p, c, bi) {
+    try {
+        const st = getSettings(c, bi);
+        const v = +(st.ctc || 250);
+        return v > 0 ? Math.round(v) : 0;
+    } catch { return 0; }
+}
+
+/** 조립도를 그릴 경사 구간 (사각이고 그 구간에 철근이 있을 때) */
+function skewZones(c, bi) {
+    try {
+        const fr = blockFrame(c, bi);
+        const st = getSettings(c, bi);
+        const en = zonesOf(c, bi, st).filter(z => z.enabled).map(z => z.id);
+        const cnt = planCounts(c, bi);
+        return ['start', 'end'].filter(z => en.includes(z) && zoneSin(fr, z) < 0.9999 && Object.values(cnt[z] || {}).some(v => v > 0));
+    } catch { return []; }
 }
 
 function forceView(p, c, bi, diag, s) {
@@ -1664,7 +1720,7 @@ export function listSheets(p, opts = {}) {
             // (1) 주철근 조립도
             str.push(mkItem('구조도', T(), (m) => composeSheet(p, c, S, m, [
                 Ss.show.genSection ? safe('일반단면도', () => sectionView(p, c, bi, Ss.scales.genSection, '일반단면도')) : null,
-                ...cycs.map(cy => safe(`주철근 ${cy}C`, () => mainAssemblyView(p, c, bi, cy, Ss))),
+                ...cycs.flatMap(cy => [safe(`주철근 ${cy}C`, () => mainAssemblyView(p, c, bi, cy, Ss)), ...skewZones(c, bi).map(z => safe(`주철근 ${cy}C ${z}`, () => mainAssemblyView(p, c, bi, cy, Ss, z)))]),
                 Ss.show.bmd ? safe('BMD', () => forceView(p, c, bi, 'BMD', Ss.scales.bmd)) : null,
                 Ss.show.sfd ? safe('SFD', () => forceView(p, c, bi, 'SFD', Ss.scales.sfd)) : null,
                 Ss.show.rail ? safe('난간벽', () => railView(c, 'rail', Ss.scales.rail, '난간벽 상세')) : null,
