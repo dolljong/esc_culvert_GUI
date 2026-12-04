@@ -40,7 +40,7 @@ import { columnWalls, getBeamCol, columnBars, girderBars, girderMembers } from '
 import { installedWings, wingBlock, wingPlan, integralElevation, wallSection, defaultWallRow, WING_NAMES } from './wingGeom.js';
 import { getWingRebar, wingCoverOf, zonePositions, wingBars, haunchBarLine, bodyWallPlan, horzBarPlan, wingPlanView } from './wingRebar.js';
 import { getApproach, approachPlan, approachSection } from './approachGeom.js';
-import { hasApproach, getApproachRebar, approachDims, bracketBars } from './approachRebar.js';
+import { hasApproach, getApproachRebar, approachDims, bracketBars, approachLayout } from './approachRebar.js';
 import { getParapet, parapetSide, parapetApplicable } from './parapetGeom.js';
 import { loadFrame, memberForces } from './rebarForces.js';
 import { blockFrame, zoneSin, planCounts } from './rebarPlan.js';
@@ -1380,37 +1380,57 @@ function wallSectionRebarView(c, key, end, s) {
 // ── 접속슬래브 배근 뷰 ───────────────────────────────────────────────
 
 function approachPlanRebarView(p, c, i, s) {
-    const D = approachDims(p, c, i);
     const r = getApproachRebar(c, i);
-    const W = D.Wa, L = D.Ltot;
+    const Y = approachLayout(p, c, i);
+    const L = Y.L;
     const d = vd(s);
     const th = d.textHeight;
-    const cv = r.cover;
-    const ang = (n0(D.a.s && D.a.s.ang) || 90) * Math.PI / 180;
-    const cot = Math.abs(Math.sin(ang)) < 1e-6 ? 0 : Math.cos(ang) / Math.sin(ang);
-    const P = (x, y) => [x + cot * y, y];
-    d.pline([P(0, 0), P(W, 0), P(W, L), P(0, L)], { color: COLOR.CYAN, layer: 'CONC', closed: true });
-    const xm = W / 2;
+    // 도면 좌표: x = u (구조물 길이방향), y = L − (구조물쪽 변에서 거리) → 구조물쪽 변이 위
+    const P = (u, y) => [u, L - y];
+    const corners = [P(Y.uS(0), 0), P(Y.uE(0), 0), P(Y.uE(L), L), P(Y.uS(L), L)];
+    d.pline(corners, { color: COLOR.CYAN, layer: 'CONC', closed: true });
+    const xm = (Y.uS(L / 2) + Y.uE(L / 2)) / 2;
     d.line(...P(xm, -th), ...P(xm, L + th), { color: COLOR.CYAN, dash: 'center', layer: 'CENTER' });
     d.text(...P(xm - th, L + th * 0.5), '상 면', { color: COLOR.GREEN, h: th, align: 'right', layer: 'TEXT' });
     d.text(...P(xm + th, L + th * 0.5), '하 면', { color: COLOR.GREEN, h: th, align: 'left', layer: 'TEXT' });
-    const mt = n0(r.main.top.ctc) || 250, mb = n0(r.main.bottom.ctc) || 125;
-    for (let x = cv.side; x <= xm + 1e-6; x += mt) d.line(...P(x, cv.side), ...P(x, L - cv.side), { color: BAR_COLOR, layer: 'REBAR' });
-    for (let x = W - cv.side; x >= xm - 1e-6; x -= mb) d.line(...P(x, cv.side), ...P(x, L - cv.side), { color: BAR_COLOR, layer: 'REBAR' });
-    const ht = n0(r.horz.top.ctc) || 300, hb = n0(r.horz.bottom.ctc) || 150;
-    for (let y = cv.side; y <= L - cv.side + 1e-6; y += ht) d.line(...P(cv.side, y), ...P(xm, y), { color: BAR_COLOR, layer: 'REBAR' });
-    for (let y = cv.side; y <= L - cv.side + 1e-6; y += hb) d.line(...P(xm, y), ...P(W - cv.side, y), { color: BAR_COLOR, layer: 'REBAR' });
+    const bar = (u0, y0, u1, y1) => d.line(...P(u0, y0), ...P(u1, y1), { color: BAR_COLOR, layer: 'REBAR' });
+    // 주철근: 상면 = 중심선 왼쪽, 하면 = 오른쪽
+    const MT = Y.main.top, MB = Y.main.bottom;
+    for (const u of MT.xs) if (u <= xm) bar(u, Y.y0, u, Y.y1);
+    for (const u of MB.xs) if (u >= xm) bar(u, Y.y0, u, Y.y1);
+    // 끝변과 나란한 주철근: 넓은 쪽 끝변 피복선에서 첫 주철근까지 고르게
+    const fan = (M, n, start) => {
+        if (!n) return;
+        const k = start ? Y.kS : Y.kE;
+        const yw = start ? (Y.uS(Y.y0) < Y.uS(Y.y1) ? Y.y0 : Y.y1) : (Y.uE(Y.y0) > Y.uE(Y.y1) ? Y.y0 : Y.y1);
+        const uw = start ? Y.uS(yw) + Y.cS : Y.uE(yw) - Y.cE;
+        const gap = start ? M.gapS : M.gapE;
+        for (let j = 0; j < n; j++) {
+            const off = (start ? 1 : -1) * gap * j / n;
+            const at = (y) => uw + off + k * (y - yw);
+            bar(at(Y.y0), Y.y0, at(Y.y1), Y.y1);
+        }
+    };
+    fan(MT, MT.nFanS, true);
+    fan(MB, MB.nFanE, false);
+    // 수평철근: 위치마다 끝변 피복선 사이
+    Y.horz.top.ys.forEach(y => bar(Y.uS(y) + Y.cS, y, xm, y));
+    Y.horz.bottom.ys.forEach(y => bar(xm, y, Y.uE(y) - Y.cE, y));
     const bub = (pt, txt, dia, q) => {
         d.line(pt[0], pt[1], q[0], q[1], { color: COLOR.RED, layer: 'MARK' });
         d.bubble(q[0], q[1], txt, { r: th * 0.8, color: COLOR.RED, textColor: COLOR.GREEN });
         d.text(q[0], q[1] - th, dia, { color: COLOR.GREEN, h: th * 0.6, valign: 'top', layer: 'MARK' });
     };
-    bub(P(cv.side + mt * 2, L * 0.7), 'AS1', r.main.top.dia, P(-th * 3, L * 0.8));
-    bub(P(W - cv.side - mb * 2, L * 0.7), 'AS2', r.main.bottom.dia, P(W + th * 3, L * 0.8));
-    bub(P(W * 0.25, cv.side + ht), 'AH1', r.horz.top.dia, P(-th * 3, L * 0.3));
-    bub(P(W * 0.75, cv.side + hb), 'AH2', r.horz.bottom.dia, P(W + th * 3, L * 0.3));
-    d.dimH(0, W, L, L + th * 3);
-    d.dimV(0, L, 0, -th * 4.5);
+    const uT = MT.xs[Math.min(2, MT.xs.length - 1)] || xm, uB = MB.xs[Math.max(0, MB.xs.length - 3)] || xm;
+    bub(P(uT, L * 0.7), 'AS1', r.main.top.dia, P(uT, L + th * 6));
+    bub(P(uB, L * 0.7), 'AS2', r.main.bottom.dia, P(uB, L + th * 6));
+    const yh = Y.horz.top.ys[1] ?? Y.y0, yb = Y.horz.bottom.ys[1] ?? Y.y0;
+    bub(P((Y.uS(yh) + xm) / 2, yh), 'AH1', r.horz.top.dia, P(Math.min(Y.uS(0), Y.uS(L)) - th * 3, L * 0.3));
+    bub(P((Y.uE(yb) + xm) / 2, yb), 'AH2', r.horz.bottom.dia, P(Math.max(Y.uE(0), Y.uE(L)) + th * 3, L * 0.3));
+    // 치수: 구조물쪽 변(아래) · 바깥 변(위) 길이, 슬래브 길이
+    d.dimH(Y.uS(0), Y.uE(0), L, L + th * 3);
+    d.dimH(Y.uS(L), Y.uE(L), 0, -th * 2.5);
+    d.dimV(0, L, Math.min(Y.uS(0), Y.uS(L)), Math.min(Y.uS(0), Y.uS(L)) - th * 4.5);
     return view(d, s, '평 면 도');
 }
 
@@ -1467,29 +1487,46 @@ function wingScheduleRows(p, c, key, blockRows) {
 function approachSecARebarView(p, c, i, s) {
     const D = approachDims(p, c, i);
     const r = getApproachRebar(c, i);
-    const W = D.Wa, t = Math.max(D.H1, D.H2);
+    const Y = approachLayout(p, c, i);
+    // 구조물쪽 변(y = 0) 단면 — ACulvert '측면도'
+    const x0 = Y.uS(0), W = Y.uE(0), t = Math.max(D.H1, D.H2);
     const d = vd(s);
     const th = d.textHeight;
     const cv = r.cover;
-    d.pline([[0, 0], [W, 0], [W, t], [0, t]], { color: COLOR.CYAN, layer: 'CONC', closed: true });
+    d.pline([[x0, 0], [W, 0], [W, t], [x0, t]], { color: COLOR.CYAN, layer: 'CONC', closed: true });
     const dT = barD(r.main.top.dia), dB = barD(r.main.bottom.dia);
     const hT = barD(r.horz.top.dia), hB = barD(r.horz.bottom.dia);
-    // 수평철근 (폭 방향 선) — 주철근 안쪽
+    // 수평철근 (폭 방향 선) — 주철근 안쪽, 끝변 피복선 사이
     const yHT = t - cv.top - dT - hT / 2, yHB = cv.bottom + dB + hB / 2;
-    d.line(cv.side, yHT, W - cv.side, yHT, { color: BAR_COLOR, layer: 'REBAR' });
-    d.line(cv.side, yHB, W - cv.side, yHB, { color: BAR_COLOR, layer: 'REBAR' });
+    const ha = Y.uS(Y.y0) + Y.cS, hb = Y.uE(Y.y0) - Y.cE;
+    d.line(ha, yHT, hb, yHT, { color: BAR_COLOR, layer: 'REBAR' });
+    d.line(ha, yHB, hb, yHB, { color: BAR_COLOR, layer: 'REBAR' });
     // 주철근 (점)
     const rr = Math.max(12, th * 0.1);
-    const mt = n0(r.main.top.ctc) || 250, mb = n0(r.main.bottom.ctc) || 125;
-    for (let x = cv.side; x <= W - cv.side + 1e-6; x += mt) d.circle(x, t - cv.top - dT / 2, rr, { color: BAR_COLOR, fill: BAR_COLOR, layer: 'REBAR' });
-    for (let x = cv.side; x <= W - cv.side + 1e-6; x += mb) d.circle(x, cv.bottom + dB / 2, rr, { color: BAR_COLOR, fill: BAR_COLOR, layer: 'REBAR' });
-    const nT = Math.floor((W - 2 * cv.side) / mt), nB = Math.floor((W - 2 * cv.side) / mb);
-    d.leader([[cv.side + mt * 0.5, t - cv.top], [cv.side + mt * 0.5 + th * 2, t + th * 2]], `주철근(상면) ${r.main.top.dia} @${mt}`, { color: COLOR.GREEN, h: th * 0.6 });
-    d.leader([[W - cv.side - mb * 0.5, cv.bottom], [W - cv.side - mb * 0.5 - th * 2, -th * 2]], `주철근(하면) ${r.main.bottom.dia} @${mb}`, { color: COLOR.GREEN, h: th * 0.6 });
-    d.dimH(0, cv.side, t, t + th * 4.2, String(cv.side), { h: th * 0.55 });
-    d.dimH(cv.side, cv.side + nT * mt, t, t + th * 4.2, `${nT}@${mt}=${nT * mt}`, { h: th * 0.55 });
-    d.dimH(0, W, t, t + th * 6, undefined, { h: th * 0.7 });
-    d.dimH(cv.side, cv.side + nB * mb, 0, -th * 4.2, `${nB}@${mb}=${nB * mb}`, { h: th * 0.55 });
+    const MT = Y.main.top, MB = Y.main.bottom;
+    for (const x of MT.xs) d.circle(x, t - cv.top - dT / 2, rr, { color: BAR_COLOR, fill: BAR_COLOR, layer: 'REBAR' });
+    for (const x of MB.xs) d.circle(x, cv.bottom + dB / 2, rr, { color: BAR_COLOR, fill: BAR_COLOR, layer: 'REBAR' });
+    const lt = MT.xs[1] ?? MT.xs[0] ?? x0, lb = MB.xs[MB.xs.length - 2] ?? W;
+    d.leader([[lt, t - cv.top], [lt + th * 2, t + th * 2]], `주철근(상면) ${r.main.top.dia} @${MT.ctc}`, { color: COLOR.GREEN, h: th * 0.6 });
+    d.leader([[lb, cv.bottom], [lb - th * 2, -th * 2]], `주철근(하면) ${r.main.bottom.dia} @${MB.ctc}`, { color: COLOR.GREEN, h: th * 0.6 });
+    // 간격 치수: 끝 ~ 첫 철근, 첫 간격, n@ctc, 끝 간격, 끝 (ACulvert '70 193 29@250=7.250 192 44')
+    const chain = (xs, ctc, y, yd) => {
+        if (xs.length < 2) return;
+        const pts = [x0, ...xs, W];
+        let k = 0;
+        while (k < pts.length - 1) {
+            let j = k + 1;
+            const step = pts[k + 1] - pts[k];
+            if (k > 0 && Math.abs(step - ctc) < 1) { while (j < pts.length - 1 && Math.abs(pts[j + 1] - pts[j] - ctc) < 1) j++; }
+            const n = j - k, len = pts[j] - pts[k];
+            const txt = n > 1 ? `${n}@${ctc}=${fmtM(len, true)}` : String(Math.round(len));
+            if (len > 0.5) d.dimH(pts[k], pts[j], y, yd, txt, { h: th * 0.55 });
+            k = j;
+        }
+    };
+    chain(MT.xs, MT.ctc, t, t + th * 4.2);
+    d.dimH(x0, W, t, t + th * 6, undefined, { h: th * 0.7 });
+    chain(MB.xs, MB.ctc, 0, -th * 4.2);
     d.dimV(0, t, W, W + th * 2, undefined, { h: th * 0.6 });
     return view(d, s, '단면 A-A');
 }

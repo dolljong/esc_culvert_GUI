@@ -10,7 +10,7 @@ import { Drawing, COLOR, fmtLen } from '../cad/drawing.js';
 import { DIAS, barD } from '../calc/rebar.js';
 import { getApproach, approachSection } from '../calc/approachGeom.js';
 import { sectionGeom } from '../calc/sectionGeom.js';
-import { CTC_OPTS, hasApproach, defaultApproachRebar, getApproachRebar, approachDims, approachCheck } from '../calc/approachRebar.js';
+import { CTC_OPTS, hasApproach, defaultApproachRebar, getApproachRebar, approachDims, approachCheck, approachLayout } from '../calc/approachRebar.js';
 import { SHEAR_TYPES } from '../calc/shearBars.js';
 
 const ui = { row: 0 };
@@ -102,52 +102,59 @@ function approachDrawing(ctx, i, tab) {
     const th = Math.max(120, Math.max(W, L) / 45);
     const d = new Drawing({ textHeight: th });
     const cv = r.cover;
-    const ang = (+D.a.s.ang || 90) * Math.PI / 180;
-    const cot = Math.abs(Math.sin(ang)) < 1e-6 ? 0 : Math.cos(ang) / Math.sin(ang);
-    // 평면: x = 구조물 길이방향 (0~W), y = 구조물에서 바깥쪽 (0~L), 사각은 x 이동
-    const P = (x, y) => [x + cot * y, y];
-    d.pline([P(0, 0), P(W, 0), P(W, L), P(0, L)], { color: COLOR.CYAN, layer: 'CONC', closed: true });
+    const Y = approachLayout(ctx.p, ctx.c, i);
+    // 평면: x = 구조물 길이방향 (구조물쪽 변 시점 끝 = 0), y = 구조물에서 바깥쪽 (0~L), 끝변은 사각대로
+    const P = (x, y) => [x, y];
+    d.pline([P(Y.uS(0), 0), P(Y.uE(0), 0), P(Y.uE(L), L), P(Y.uS(L), L)], { color: COLOR.CYAN, layer: 'CONC', closed: true });
     d.text(W / 2, -th * 0.6, '구조물측 (브래킷)', { color: COLOR.GREEN, h: th * 0.7, valign: 'top', layer: 'TEXT' });
-    const xm = W / 2;
+    const xm = (Y.uS(L / 2) + Y.uE(L / 2)) / 2;
     d.line(...P(xm, -th), ...P(xm, L + th), { color: COLOR.CYAN, dash: 'center', layer: 'CENTER' });
     d.text(...P(xm - th, L + th * 0.5), '상 면', { color: COLOR.GREEN, h: th, align: 'right', layer: 'TEXT' });
     d.text(...P(xm + th, L + th * 0.5), '하 면', { color: COLOR.GREEN, h: th, align: 'left', layer: 'TEXT' });
     const mc = tab === 'place' ? COLOR.MAGENTA : COLOR.RED;
-    // 주철근 (y 방향): 왼쪽 절반 상면 CTC, 오른쪽 절반 하면 CTC
-    const mt = +r.main.top.ctc || 250, mb = +r.main.bottom.ctc || 125;
-    for (let x = cv.side; x <= xm + 1e-6; x += mt) d.line(...P(x, cv.side), ...P(x, L - cv.side), { color: mc, layer: 'REBAR' });
-    const xs0 = W - cv.side - Math.floor((W - 2 * cv.side) / mb) * mb;
-    for (let x = xs0; x <= W - cv.side + 1e-6; x += mb) if (x >= xm) d.line(...P(x, cv.side), ...P(x, L - cv.side), { color: mc, layer: 'REBAR' });
-    // 수평철근 (x 방향)
-    const ht = +r.horz.top.ctc || 300, hb = +r.horz.bottom.ctc || 150;
-    for (let y = cv.side; y <= L - cv.side + 1e-6; y += ht) d.line(...P(cv.side, y), ...P(xm, y), { color: mc, layer: 'REBAR' });
-    for (let y = cv.side; y <= L - cv.side + 1e-6; y += hb) d.line(...P(xm, y), ...P(W - cv.side, y), { color: mc, layer: 'REBAR' });
+    const bar = (x0, y0, x1, y1) => d.line(...P(x0, y0), ...P(x1, y1), { color: mc, layer: 'REBAR' });
+    // 주철근 (y 방향): 왼쪽 절반 상면, 오른쪽 절반 하면 + 끝변과 나란한 사각 철근
+    const MT = Y.main.top, MB = Y.main.bottom;
+    for (const x of MT.xs) if (x <= xm) bar(x, Y.y0, x, Y.y1);
+    for (const x of MB.xs) if (x >= xm) bar(x, Y.y0, x, Y.y1);
+    const fan = (M, n, start) => {
+        const k = start ? Y.kS : Y.kE;
+        const yw = start ? (Y.uS(Y.y0) < Y.uS(Y.y1) ? Y.y0 : Y.y1) : (Y.uE(Y.y0) > Y.uE(Y.y1) ? Y.y0 : Y.y1);
+        const uw = start ? Y.uS(yw) + Y.cS : Y.uE(yw) - Y.cE;
+        const gap = start ? M.gapS : M.gapE;
+        for (let j = 0; j < n; j++) { const at = (y) => uw + (start ? 1 : -1) * gap * j / n + k * (y - yw); bar(at(Y.y0), Y.y0, at(Y.y1), Y.y1); }
+    };
+    fan(MT, MT.nFanS, true);
+    fan(MB, MB.nFanE, false);
+    // 수평철근 (x 방향, 끝변 피복선 사이)
+    Y.horz.top.ys.forEach(y => bar(Y.uS(y) + Y.cS, y, xm, y));
+    Y.horz.bottom.ys.forEach(y => bar(xm, y, Y.uE(y) - Y.cE, y));
+    const ht = Y.horz.top.ctc, hb = Y.horz.bottom.ctc;
     // 기호
     const bub = (pt, txt, dia, q) => {
         d.line(pt[0], pt[1], q[0], q[1], { color: COLOR.RED, layer: 'MARK' });
         d.bubble(q[0], q[1], txt, { r: th * 0.8, color: COLOR.RED, textColor: COLOR.GREEN });
         d.text(q[0], q[1] - th, dia, { color: COLOR.GREEN, h: th * 0.6, valign: 'top', layer: 'MARK' });
     };
-    bub(P(cv.side + mt * 2, L * 0.7), 'AS1', r.main.top.dia, P(-th * 3, L * 0.8));
-    bub(P(W - cv.side - mb * 2, L * 0.7), 'AS2', r.main.bottom.dia, P(W + th * 3, L * 0.8));
-    bub(P(W * 0.25, cv.side + ht), 'AH1', r.horz.top.dia, P(-th * 3, L * 0.3));
-    bub(P(W * 0.75, cv.side + hb), 'AH2', r.horz.bottom.dia, P(W + th * 3, L * 0.3));
+    const xl = Math.min(Y.uS(0), Y.uS(L)), xr = Math.max(Y.uE(0), Y.uE(L));
+    const uT = MT.xs[Math.min(2, MT.xs.length - 1)] ?? xm, uB = MB.xs[Math.max(0, MB.xs.length - 3)] ?? xm;
+    bub(P(uT, L * 0.7), 'AS1', r.main.top.dia, P(xl - th * 3, L * 0.8));
+    bub(P(uB, L * 0.7), 'AS2', r.main.bottom.dia, P(xr + th * 3, L * 0.8));
+    const yh = Y.horz.top.ys[1] ?? Y.y0, yb = Y.horz.bottom.ys[1] ?? Y.y0;
+    bub(P((Y.uS(yh) + xm) / 2, yh), 'AH1', r.horz.top.dia, P(xl - th * 3, L * 0.3));
+    bub(P((Y.uE(yb) + xm) / 2, yb), 'AH2', r.horz.bottom.dia, P(xr + th * 3, L * 0.3));
     // 단면표시
-    for (const [x0, y0, x1, y1, t] of [[W * 0.62, -th * 1.5, W * 0.62, L + th * 1.5, 'A'], [-th * 1.5, L * 0.5, W + th * 1.5, L * 0.5, 'B']]) {
+    for (const [x0, y0, x1, y1, t] of [[W * 0.62, -th * 1.5, W * 0.62, L + th * 1.5, 'A'], [xl - th * 1.5, L * 0.5, xr + th * 1.5, L * 0.5, 'B']]) {
         const a = P(x0, y0), b = P(x1, y1);
         d.line(a[0], a[1], a[0] + (b[0] - a[0]) * 0.03, a[1] + (b[1] - a[1]) * 0.03, { color: COLOR.MAGENTA, layer: 'MARK' });
         d.line(b[0], b[1], b[0] - (b[0] - a[0]) * 0.03, b[1] - (b[1] - a[1]) * 0.03, { color: COLOR.MAGENTA, layer: 'MARK' });
         d.text(a[0], a[1] - th * 1.2, t, { color: COLOR.MAGENTA, h: th, layer: 'MARK' });
         d.text(b[0], b[1] + th * 0.2, t, { color: COLOR.MAGENTA, h: th, layer: 'MARK' });
     }
-    // 치수
-    const ntop = Math.floor((xm - cv.side) / mt);
-    d.dimH(0, cv.side, L, L + th * 3, String(cv.side), { h: th * 0.55 });
-    d.dimH(cv.side, cv.side + ntop * mt, L, L + th * 3, `${ntop}@${mt}=${fmtLen(ntop * mt)}`, { h: th * 0.55 });
-    const nb = Math.floor((W - cv.side - xm) / mb);
-    d.dimH(W - cv.side - nb * mb, W - cv.side, L, L + th * 3, `${nb}@${mb}=${fmtLen(nb * mb)}`, { h: th * 0.55 });
-    d.dimH(0, W, L, L + th * 4.6, undefined, { h: th * 0.6 });
-    d.dimV(0, L, 0, -th * 4.5, undefined, { h: th * 0.6 });
+    // 치수 (바깥 변 = 위, 구조물쪽 변 = 아래)
+    d.dimH(Y.uS(L), Y.uE(L), L, L + th * 3, undefined, { h: th * 0.6 });
+    d.dimH(Y.uS(0), Y.uE(0), 0, -th * 2.2, undefined, { h: th * 0.6 });
+    d.dimV(0, L, xl, xl - th * 4.5, undefined, { h: th * 0.6 });
     // 종단면 B-B (아래)
     const g = sectionGeom(ctx.c, 0);
     const sec = approachSection(ctx.c, D.a, g);

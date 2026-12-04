@@ -12,7 +12,7 @@
 import { getApproach, approachSection, approachPlan } from './approachGeom.js';
 import { sectionGeom } from './sectionGeom.js';
 import { getDesign, DB_WHEEL } from './design.js';
-import { barArea, barD, materials, getSettings, coverOf, devLength } from './rebar.js';
+import { barArea, barD, materials, getSettings, coverOf, devLength, lapLength } from './rebar.js';
 import { shapeFromPts } from './barShapes.js';
 import { defaultBracketRebar } from './rebarHaunch.js';
 import { flexure, shear as rcShear, crack } from './rcDesign.js';
@@ -40,7 +40,7 @@ export function defaultApproachRebar(a) {
     return {
         main: { top: { ctc: 250, dia: big ? 'D22' : 'D19' }, bottom: { ctc: 125, dia: big ? 'D22' : 'D19' } },
         horz: { top: { ctc: 300, dia: 'D19' }, bottom: { ctc: 150, dia: 'D19' } },
-        cover: { top: 80, bottom: 80, side: 100 },
+        cover: { top: 80, bottom: 80, side: 80 },
         shear: { ctc: 300, dia: 'D19', n: 4, type: '꺽인ㄷ형' },
     };
 }
@@ -71,6 +71,97 @@ export function approachDims(p, c, i) {
     return { a, sec, Ltot: sec.Ltot, Wa, H1: n0(a.H1), H2: n0(a.H2), t: (n0(a.H1) + n0(a.H2)) / 2, sin: Math.abs(Math.sin(ang * Math.PI / 180)) || 1 };
 }
 
+/**
+ * 접속슬래브 평면 철근 배치 (ACulvert 접속슬래브 배근도 방식).
+ * 국부좌표: u = 구조물 길이방향 (구조물쪽 변의 시점 끝 = 0), y = 구조물쪽 변에서 바깥쪽 (0 ~ Ltot).
+ * 평면은 사다리꼴: 시점 끝변 u = uS(y), 종점 끝변 u = uE(y) (각도 a.s.ang / a.e.ang).
+ *   · 피복 : 끝변에서 직각으로 cover.side (u 방향으로는 side / sinθ), 구조물쪽·바깥 변에서 cover.side
+ *   · 주철근 (구조물 직각, 길이 Ltot − 2·side) : 양 끝변 피복선 안쪽에서 전 길이가 들어가는 구간 [ua, ub] 에
+ *     양 끝 철근 + 표준간격, 남는 길이는 양쪽 첫 간격에 반씩 (ACulvert '70 193 29@250 192 44')
+ *   · 끝변 쪽 삼각형 구간 : 끝변과 나란한 주철근 (-1 시점, -2 종점), 길이 (Ltot − 2·side) / sinθ
+ *   · 수평철근 (구조물 길이방향) : 구조물쪽부터 표준간격, 마지막 300 이상 남는 길이는 두 간격으로 나눔
+ *     (ACulvert '5@300=1.500 + 2' / '10@150=1.500 + 2'), 길이는 위치마다 끝변 피복선 사이 (변화철근)
+ *   · 하면 철근은 양 끝을 상면 철근 높이까지 올린다 (ㄷ형, b = 두께 − 상하 피복)
+ * 반환: { L, W0, uS, uE, sinS, sinE, main:{ top|bottom:{ ua, ub, xs:[u], fanS:[d], fanE:[d] } }, horz:{ top|bottom:{ ys:[y], len:[mm] } }, Lm, hookB }
+ */
+export function approachLayout(p, c, i) {
+    const r = getApproachRebar(c, i);
+    const D = approachDims(p, c, i);
+    const a = D.a, cv = r.cover, side = n0(cv.side);
+    const L = D.Ltot;
+    const St = n0(a.St);
+    const sgn = a.side === '우측' ? 1 : -1;
+    const cotOf = (ang) => { const t = (n0(ang) || 90) * Math.PI / 180; return Math.abs(Math.sin(t)) < 1e-6 ? 0 : Math.cos(t) / Math.sin(t); };
+    const sinOf = (ang) => Math.abs(Math.sin((n0(ang) || 90) * Math.PI / 180)) || 1;
+    const kS = -cotOf(a.s && a.s.ang) * sgn, kE = -cotOf(a.e && a.e.ang) * sgn;   // du/dy
+    const W0 = D.Wa;
+    const uS = (y) => kS * (St + y) - kS * St;
+    const uE = (y) => W0 + kE * (St + y) - kE * St;
+    const sinS = sinOf(a.s && a.s.ang), sinE = sinOf(a.e && a.e.ang);
+    const cS = side / sinS, cE = side / sinE;
+    const y0 = side, y1 = L - side;
+    const Lm = Math.max(0, y1 - y0);
+    // 주철근 전 길이 구간 (양 끝변 피복선의 안쪽)
+    const ua = Math.max(uS(y0), uS(y1)) + cS;
+    const ub = Math.min(uE(y0), uE(y1)) - cE;
+    // 상·하면 중 큰 간격(기준)으로 표준간격 구간을 정하고, 작은 간격 면은 그 구간을 나눈다
+    // (ACulvert: 상면 29@250 = 7.250, 하면 58@125 = 7.250 — 남는 길이 193/192 는 양 면 같음)
+    const main = {};
+    const ctcOf = (k) => Math.max(50, n0(r.main[k].ctc) || 250);
+    const base = Math.max(ctcOf('top'), ctcOf('bottom'));
+    const span = Math.max(0, ub - ua);
+    // 양 끝 첫 간격이 기준간격의 절반 이상 되도록 표준간격 수를 하나 줄인다 (7.635 → 29@250 + 193/192)
+    const nb = Math.max(0, Math.floor(span / base + 1e-9) - 1);
+    const rem = span - nb * base;
+    const gapS = Math.max(0, ua - (Math.min(uS(y0), uS(y1)) + cS));
+    const gapE = Math.max(0, (Math.max(uE(y0), uE(y1)) - cE) - ub);
+    for (const k of ['top', 'bottom']) {
+        const ctc = ctcOf(k);
+        const m = Math.max(1, Math.round(base / ctc));
+        const xs = [];
+        if (ub > ua) {
+            xs.push(ua);
+            const first = rem < 1 ? 0 : rem / 2;
+            for (let q = 0; q <= nb * m; q++) {
+                const u = ua + first + q * base / m;
+                if (u > ua + 1 && u < ub - 1) xs.push(u);
+            }
+            xs.push(ub);
+        }
+        // 끝변 쪽 삼각형: 끝변과 나란한 철근. 첫 주철근 ~ 넓은 쪽 끝변 피복선 간격의 끝변 직각 성분을 기준간격으로 나눈 수 (ACulvert 개수와 ±1)
+        const fan = (gap, sn) => { const x = gap * sn / base; return x < 0.5 ? 0 : Math.round(x) * m + 1; };
+        main[k] = { ua, ub, xs, ctc, nFanS: fan(gapS, sinS), nFanE: fan(gapE, sinE), gapS, gapE };
+    }
+    const horz = {};
+    for (const k of ['top', 'bottom']) {
+        const ctc = Math.max(50, n0(r.horz[k].ctc) || (k === 'top' ? 300 : 150));
+        const ys = [];
+        const n = Math.max(0, Math.floor((Lm - 300) / ctc));
+        for (let q = 0; q <= n; q++) ys.push(y0 + q * ctc);
+        const rem = Lm - n * ctc;
+        if (rem > 1) { if (rem >= 300) ys.push(y0 + n * ctc + rem / 2); ys.push(y1); }
+        const len = ys.map(y => Math.max(0, (uE(y) - cE) - (uS(y) + cS)));
+        horz[k] = { ys, len, ctc };
+    }
+    const hookB = Math.max(0, Math.round(Math.max(D.H1, D.H2) - n0(cv.top) - n0(cv.bottom)));
+    return { L, W0, uS, uE, kS, kE, sinS, sinE, cS, cE, y0, y1, Lm, main, horz, hookB, r, D };
+}
+
+/** 접속슬래브 재료(fckApproach·fyApproach)로 바꾼 프로젝트 — 정착·이음 길이용 */
+export function approachMatProject(p) {
+    const e = (p && p.design && p.design.env) || {};
+    const fck = +e.fckApproach || +e.fck, fy = +e.fyApproach || +e.fy;
+    return { ...p, design: { ...(p.design || {}), env: { ...e, fck, fy } } };
+}
+
+/** 표준길이를 넘는 철근의 이음 (접속슬래브 재료, 인장 B급) */
+function approachLap(p, c, L, dia) {
+    const std = n0(getSettings(c, 0).lapStdLen) || 8000;
+    if (!(L > std)) return { lap: 0, lapN: 0 };
+    const lap = lapLength(approachMatProject(p), dia, { cls: 'B' });
+    return { lap, lapN: Math.ceil((L - std) / Math.max(1000, std - lap)) };
+}
+
 /** 철근 목록 [{ desc, prefix, dia, shape, dims, count, main, long }] */
 export function approachBars(p, c, i) {
     const r = getApproachRebar(c, i);
@@ -79,15 +170,28 @@ export function approachBars(p, c, i) {
     const cv = r.cover;
     const name = `접속슬래브${i + 1}(${D.a.side})`;
     const out = [];
-    const nAcross = (W, ctc) => Math.max(1, Math.floor((W - 2 * cv.side) / Math.max(50, n0(ctc))) + 1);
-    const Lmain = D.Ltot - 2 * cv.side;
+    const Y = approachLayout(p, c, i);
+    const Lmain = Y.Lm;
+    const shp = (A, hook) => (hook ? { shape: 3, dims: { A: hook, B: Math.round(A), C: hook } } : { shape: 1, dims: { A: Math.round(A) } });
     for (const [k, t] of [['top', '상면'], ['bottom', '하면']]) {
         const m = r.main[k];
-        if (m.dia) out.push({ desc: `${name} ${t} 주철근`, prefix: 'AS', dia: m.dia, shape: 1, dims: { A: Math.round(Lmain / D.sin) }, count: nAcross(D.Wa, m.ctc), main: true, long: true });
+        if (!m.dia) continue;
+        const hook = k === 'bottom' ? Y.hookB : 0;
+        const M = Y.main[k];
+        out.push({ desc: `${name} ${t} 주철근`, prefix: 'AS', dia: m.dia, ...shp(Lmain, hook), count: M.xs.length, main: true, long: true });
+        if (M.nFanS) out.push({ desc: `${name} ${t} 주철근 (시점 사각)`, prefix: 'AS', dia: m.dia, ...shp(Lmain / Y.sinS, hook), count: M.nFanS, main: true, long: true });
+        if (M.nFanE) out.push({ desc: `${name} ${t} 주철근 (종점 사각)`, prefix: 'AS', dia: m.dia, ...shp(Lmain / Y.sinE, hook), count: M.nFanE, main: true, long: true });
     }
     for (const [k, t] of [['top', '상면'], ['bottom', '하면']]) {
         const m = r.horz[k];
-        if (m.dia) out.push({ desc: `${name} ${t} 수평철근`, prefix: 'AH', dia: m.dia, shape: 1, dims: { A: Math.round(D.Wa - 2 * cv.side) }, count: Math.max(1, Math.floor(Lmain / Math.max(50, n0(m.ctc))) + 1), main: false, long: true });
+        if (!m.dia) continue;
+        const H = Y.horz[k];
+        if (!H.ys.length) continue;
+        const hook = k === 'bottom' ? Y.hookB : 0;
+        const mx = Math.round(Math.max(...H.len)), mn = Math.round(Math.min(...H.len));
+        const base = shp(mx, hook);
+        const lp = approachLap(p, c, (mx + mn) / 2 + 2 * hook, m.dia);
+        out.push({ desc: `${name} ${t} 수평철근${mx !== mn ? ' (변화)' : ''}`, prefix: 'AH', dia: m.dia, ...base, ...(mx !== mn ? { vars: hook ? { b: mn } : { a: mn } } : {}), count: H.ys.length, main: false, long: true, ...lp });
     }
     const sh = r.shear;
     if (sh.dia) {
