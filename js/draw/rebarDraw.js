@@ -7,7 +7,7 @@
 import { Drawing, COLOR, fmtLen } from '../cad/drawing.js';
 import { drawSection, sectionTextHeight } from './sectionDraw.js';
 import { frameAxes } from '../calc/sectionGeom.js';
-import { mainBarLayout, pointAt, barInfo, coverOf, barD, faceRefSpan } from '../calc/rebar.js';
+import { mainBarLayout, syncMarks, pointAt, barInfo, coverOf, barD, faceRefSpan } from '../calc/rebar.js';
 import { haunchBarLayout } from '../calc/rebarHaunch.js';
 
 export const BAR_COLOR = 6;      // 자홍
@@ -223,7 +223,7 @@ export function mainRebarDrawing(p, c, bi, opts = {}) {
     const d = new Drawing({ textHeight: sectionTextHeight(c, bi) });
     drawSection(d, c, bi, { simple: true });
     const cyc = opts.cycle || 1;
-    const lay = mainBarLayout(p, c, bi, { zone: opts.zone, cycles: opts.allLaps ? undefined : [cyc] });
+    const lay = opts.allLaps ? mainBarLayout(p, c, bi, { zone: opts.zone }) : syncMarks(p, c, bi, mainBarLayout(p, c, bi, { zone: opts.zone, cycles: [cyc] }), opts.zone);
     const cur = (x) => x.cycle === cyc;
     const bars = lay.bars;
     drawBars(d, lay, bars, { colorOf: (b) => (cur(b) ? BAR_COLOR : OTHER_COLOR) });

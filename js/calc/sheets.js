@@ -32,7 +32,7 @@ import { drawCulvertPlan, drawCenterLine, drawProfile } from '../draw/planDraw.j
 import { drawBars, drawBarMarks, drawSpliceTicks, drawDots, drawForceDiagram, drawHaunchBars, BAR_COLOR, OTHER_COLOR } from '../draw/rebarDraw.js';
 import { groupShapes, drawBarShapeGroup } from '../draw/barShapes.js';
 import { drawWingsPlan, drawWallPlan, drawIntegralElevation, drawIntegralSection, drawWallSection, drawWallElevation } from '../draw/wingDraw.js';
-import { mainBarLayout, getSettings, cyclesOf, zonesOf, getRebarCommon, materials, normDia, DIAS, barD, hText, fyOfCat } from './rebar.js';
+import { mainBarLayout, syncMarks, getSettings, cyclesOf, zonesOf, getRebarCommon, materials, normDia, DIAS, barD, hText, fyOfCat } from './rebar.js';
 import { horzLayout, horzMarks } from './rebarHorz.js';
 import { shearLayout } from './shearBars.js';
 import { scheduleRows } from './barSchedule.js';
@@ -710,7 +710,7 @@ function mainAssemblyView(p, c, bi, cyc, Ss, zone = 'straight') {
     const sn = zone === 'straight' ? 1 : zoneSin(blockFrame(c, bi), zone);
     const k = sn > 0.05 ? 1 / sn : 1;
     drawSection(d, c, bi, { simple: true });
-    const lay = mainBarLayout(p, c, bi, { cycles: [cyc], zone });
+    const lay = syncMarks(p, c, bi, mainBarLayout(p, c, bi, { cycles: [cyc], zone }), zone);
     if (zone !== 'straight') {
         const suf = zone === 'start' ? '-1' : '-2';
         for (const b of lay.bars) {

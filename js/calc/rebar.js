@@ -25,7 +25,7 @@
 //   면(face): 슬래브 'U'(상면) 'L'(하면) / 외측벽 'O'(외측) 'I'(내측) / 중간벽 'L'(좌측면) 'R'(우측면).
 //   이음 거리 기준(s=0): 슬래브 = 좌측벽 내면(첫 련 x0), 벽 = 상부슬래브 하면에서 아래로 (U형은 벽 상단).
 
-import { sectionGeom } from './sectionGeom.js';
+import { sectionGeom, haunchSize } from './sectionGeom.js';
 
 // ── 철근 제원 ────────────────────────────────────────────────────────
 
@@ -629,7 +629,8 @@ const cum2d = (pts) => pts.map((v, i) => Math.round(i === 0 ? v : v - pts[i - 1]
 /**
  * 주철근 면 입력 기본값.
  * cyc 1/3: 외측면은 경간 중앙, 내측면은 중간벽 위치에서 겹이음 (외측벽: 높이 1/2)
- * cyc 2/4: 외측면은 경간 1/3·2/3 절단 (지점부 조각 배치), 내측면은 벽면에서 300 절단 (중앙부 조각 배치)
+ * cyc 2/4: 외측면은 경간 1/3·2/3 절단 (지점부 조각 배치), 내측면은 헌치 끝(헌치 없으면 벽면·슬래브면)에서 절단 (중앙부 조각 배치)
+ *   (ACulvert 부체#3: 상부 하면 2Cycle 2.600 = 내공 3.000 − 헌치 200×2, 하부 상면 3.000 = 내공). BOX 외 단면은 면에서 300.
  */
 export function defaultMainFace(g, member, face, cyc = 1) {
     const members = mainMembers(g);
@@ -653,13 +654,19 @@ export function defaultMainFace(g, member, face, cyc = 1) {
                 for (const sp of spans) { const L = sp.s1 - sp.s0; pts.push(sp.s0 + L / 3, sp.s0 + 2 * L / 3); }
                 place = pts.concat([0]).map((_, j) => j % 2 === 0);
             } else {
-                for (const sp of spans) pts.push(sp.s0 + 300, sp.s1 - 300);
+                spans.forEach((sp, i) => {
+                    const hl = innerHaunch(g, member, i, 'L'), hr = innerHaunch(g, member, i, 'R');
+                    pts.push(sp.s0 + (hl == null ? 300 : hl), sp.s1 - (hr == null ? 300 : hr));
+                });
                 place = pts.concat([0]).map((_, j) => j % 2 === 1);
             }
         } else if (!isMidWall) {
             const L = spans[0].s1;
             if (outer) { pts = [L / 3, 2 * L / 3]; place = [true, false, true]; }
-            else { pts = [300, L - 300]; place = [false, true, false]; }
+            else {
+                const ht = innerHaunch(g, member, 0, 'T'), hb = innerHaunch(g, member, 0, 'B');
+                pts = [ht == null ? 300 : ht, L - (hb == null ? 300 : hb)]; place = [false, true, false];
+            }
         }
     }
     const n = pts.length;
@@ -669,6 +676,22 @@ export function defaultMainFace(g, member, face, cyc = 1) {
         R: Array.from({ length: n + 1 }, () => dia),
         place: place || Array.from({ length: n + 1 }, () => true),
     };
+}
+
+/**
+ * 2Cycle 내측면 중앙부 조각의 절단 거리 = 그 모서리 헌치 크기 (BOX 만, 그 외 null → 300).
+ * 슬래브: 경간 i 의 왼쪽('L')/오른쪽('R') 헌치 가로 길이, 벽: 위('T')/아래('B') 헌치 세로 길이.
+ */
+function innerHaunch(g, member, i, end) {
+    if (!g || g.kind !== 'BOX') return null;
+    const hs = (g.sec && g.sec.haunch) || [];
+    const n = (g.cells || []).length;
+    const sz = (cell, key) => { const h = (hs[cell] || {})[key]; return h && h.use ? haunchSize(h) : { s: 0, w: 0 }; };
+    if (member === 'top') return sz(i, end === 'L' ? 'UL' : 'UR').s;
+    if (member === 'bottom') return sz(i, end === 'L' ? 'LL' : 'LR').s;
+    if (member === 'left') return sz(0, end === 'T' ? 'UL' : 'LL').w;
+    if (member === 'right') return sz(n - 1, end === 'T' ? 'UR' : 'LR').w;
+    return null;
 }
 
 /** 저장 경로 */
@@ -806,11 +829,29 @@ export function mainBarLayout(p, c, bi = 0, opts = {}) {
 
 /**
  * 외측 주철근 우각부 연속 (ACulvert 방식: '상부슬래브 외측' 철근 경로 = 좌측벽체 → 상단R → 상면 → 상단R → 우측벽체).
- * 1·3 Cycle 1단에서 슬래브 외측 끝 조각과 벽체 외측의 그 쪽 끝 조각이 같은 직경이고 벽체 외측이 이음으로 나뉘어 있으면
+ * 1단에서 (모든 Cycle) 슬래브 외측 끝 조각과 벽체 외측의 그 쪽 끝 조각이 같은 직경이고 벽체 외측이 이음으로 나뉘어 있으면
  * 슬래브 철근을 벽체 이음 위치까지 이어 한 개로 만든다 (모서리 다리 + 벽체 조각 → 하나). 벽체 조각은 bars 에서 빼고,
  * 이어진 슬래브 철근의 also 에 벽체 면 구간을 기록한다 (steelAt 이 벽체 단면에서도 센다).
  * settings.outerWrap === false 이면 하지 않는다 (슬래브 다리 + 벽체 철근 따로).
  */
+/** 꺾인 점마다 양쪽으로 R·tan(θ/2) 떨어진 두 점으로 바꾼다 (모서리를 현으로) */
+function chamferPts(pts, R) {
+    if (!(R > 0) || pts.length < 3) return pts;
+    const out = [pts[0]];
+    for (let i = 1; i < pts.length - 1; i++) {
+        const a = pts[i - 1], v = pts[i], c = pts[i + 1];
+        const u1 = [a[0] - v[0], a[1] - v[1]], u2 = [c[0] - v[0], c[1] - v[1]];
+        const l1 = Math.hypot(...u1), l2 = Math.hypot(...u2);
+        if (!(l1 > 0 && l2 > 0)) { out.push(v); continue; }
+        const cos = (u1[0] * u2[0] + u1[1] * u2[1]) / (l1 * l2);
+        const th = Math.PI - Math.acos(Math.max(-1, Math.min(1, cos)));   // 꺾인 각
+        const t = Math.min(R * Math.tan(th / 2), l1 * 0.45, l2 * 0.45);
+        out.push([v[0] + u1[0] / l1 * t, v[1] + u1[1] / l1 * t], [v[0] + u2[0] / l2 * t, v[1] + u2[1] / l2 * t]);
+    }
+    out.push(pts[pts.length - 1]);
+    return out;
+}
+
 function wrapOuterCorners(bars, g, settings) {
     if (g.kind !== 'BOX') return;
     const near = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]) < 1;
@@ -830,7 +871,7 @@ function wrapOuterCorners(bars, g, settings) {
     };
     const remove = new Set();
     for (const sb of bars) {
-        if (sb.layer !== 1 || !(sb.cycle === 1 || sb.cycle === 3)) continue;
+        if (sb.layer !== 1) continue;
         if (!((sb.member === 'top' && sb.face === 'U') || (sb.member === 'bottom' && sb.face === 'L'))) continue;
         for (const end of ['S', 'E']) {
             if (!(end === 'S' ? sb.legS : sb.legE)) continue;
@@ -845,8 +886,11 @@ function wrapOuterCorners(bars, g, settings) {
             const wp = near(w.pts[0], corner) ? w.pts.slice().reverse() : w.pts.slice();   // 먼 끝 → 모서리
             const body = end === 'S' ? sb.pts.slice(1) : sb.pts.slice(0, -1);
             const pts = end === 'S' ? dropCollinear([...wp, ...body]) : dropCollinear([...body, ...wp.slice().reverse()]);
-            sb.pts = pts;
-            const bl = barLength(pts, sb.bendR);
+            // 2·4 Cycle 모서리 조각은 꺾인 곳을 현(직선, 길이 2R·sin(θ/2))으로 (ACulvert T3 a=198 = D13 R140, B4 a=240 = D16 R170)
+            const kind2 = sb.cycle === 2 || sb.cycle === 4;
+            sb.pts = kind2 ? chamferPts(pts, sb.bendR) : pts;
+            if (kind2) { sb.bendR = 0; sb.chord = true; }
+            const bl = barLength(sb.pts, sb.bendR);
             sb.lengthRaw = bl.length; sb.length = roundBarLen(bl.length, settings.roundLen);
             sb.straight = bl.straight; sb.bends = bl.bends;
             sb.also = (sb.also || []).concat([{ member: w.member, face: w.face, sFrom: w.sFrom, sTo: w.sTo, lap: w.sFrom > 0 ? w.lapStart : w.lapEnd }]);
@@ -855,6 +899,17 @@ function wrapOuterCorners(bars, g, settings) {
         }
     }
     if (remove.size) for (let i = bars.length - 1; i >= 0; i--) if (remove.has(bars[i])) bars.splice(i, 1);
+}
+
+/**
+ * 일부 Cycle 만 계산한 배치의 기호를 전체 Cycle 배치 기준(재료표와 같은 번호)으로 바꾼다.
+ * (assignMarks 는 배치 안에서 1 부터 매기므로 cycles:[2] 만 계산하면 T3 이 T1 로 나온다)
+ */
+export function syncMarks(p, c, bi, lay, zone) {
+    const full = mainBarLayout(p, c, bi, { zone });
+    const m = new Map(full.bars.map(b => [b.id, b.mark]));
+    for (const b of lay.bars) if (m.has(b.id)) b.mark = m.get(b.id);
+    return lay;
 }
 
 /** 부재 → 철근기호 접두어 */
