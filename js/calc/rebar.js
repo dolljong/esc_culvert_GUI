@@ -782,8 +782,10 @@ export function mainBarLayout(p, c, bi = 0, opts = {}) {
                             const L = line.legs.end.base + legLap, d = line.legs.end.dir, e = pts[pts.length - 1];
                             pts.push([e[0] + d[0] * L, e[1] + d[1] * L]);
                         }
+                        const legS = j === 0 && !!line.legs.start && a <= line.s0 + 1e-6;
+                        const legE = j === data.n && !!line.legs.end && b >= line.s1 - 1e-6;
                         const bl = barLength(pts, info.bendR);
-                        bars.push({
+                        bars.push({ legS, legE,
                             id: `c${cyc}.L${layer}.${mem.key}.${fc.key}.${j}`,
                             cycle: cyc, layer, member: mem.key, face: fc.key, piece: j, name: `${fc.R}${j + 1}`,
                             dia, pts, sFrom: a, sTo: b,
@@ -797,8 +799,62 @@ export function mainBarLayout(p, c, bi = 0, opts = {}) {
             }
         }
     }
+    if (settings.outerWrap !== false) wrapOuterCorners(bars, g, settings);
     assignMarks(bars, common);
     return { g, settings, common, faces, bars, splices };
+}
+
+/**
+ * 외측 주철근 우각부 연속 (ACulvert 방식: '상부슬래브 외측' 철근 경로 = 좌측벽체 → 상단R → 상면 → 상단R → 우측벽체).
+ * 1·3 Cycle 1단에서 슬래브 외측 끝 조각과 벽체 외측의 그 쪽 끝 조각이 같은 직경이고 벽체 외측이 이음으로 나뉘어 있으면
+ * 슬래브 철근을 벽체 이음 위치까지 이어 한 개로 만든다 (모서리 다리 + 벽체 조각 → 하나). 벽체 조각은 bars 에서 빼고,
+ * 이어진 슬래브 철근의 also 에 벽체 면 구간을 기록한다 (steelAt 이 벽체 단면에서도 센다).
+ * settings.outerWrap === false 이면 하지 않는다 (슬래브 다리 + 벽체 철근 따로).
+ */
+function wrapOuterCorners(bars, g, settings) {
+    if (g.kind !== 'BOX') return;
+    const near = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]) < 1;
+    const dropCollinear = (pts) => {
+        const out = [];
+        for (const q of pts) {
+            if (out.length && near(out[out.length - 1], q)) continue;
+            if (out.length >= 2) {
+                const a = out[out.length - 2], b = out[out.length - 1];
+                const cr = (b[0] - a[0]) * (q[1] - b[1]) - (b[1] - a[1]) * (q[0] - b[0]);
+                const dot = (b[0] - a[0]) * (q[0] - b[0]) + (b[1] - a[1]) * (q[1] - b[1]);
+                if (Math.abs(cr) < 1e-6 * (1 + Math.abs(dot)) && dot > 0) { out[out.length - 1] = q; continue; }
+            }
+            out.push(q);
+        }
+        return out;
+    };
+    const remove = new Set();
+    for (const sb of bars) {
+        if (sb.layer !== 1 || !(sb.cycle === 1 || sb.cycle === 3)) continue;
+        if (!((sb.member === 'top' && sb.face === 'U') || (sb.member === 'bottom' && sb.face === 'L'))) continue;
+        for (const end of ['S', 'E']) {
+            if (!(end === 'S' ? sb.legS : sb.legE)) continue;
+            const corner = end === 'S' ? sb.pts[1] : sb.pts[sb.pts.length - 2];
+            if (!corner) continue;
+            const wallKey = corner[0] < g.W / 2 ? 'left' : 'right';
+            const wb = bars.filter(b => b.member === wallKey && b.face === 'O' && b.layer === 1 && b.cycle === sb.cycle);
+            if (wb.length < 2) continue;                   // 벽체 외측 이음이 없으면 그대로
+            // 모서리에 닿는 벽체 조각
+            const w = wb.find(b => !remove.has(b) && (near(b.pts[0], corner) || near(b.pts[b.pts.length - 1], corner)));
+            if (!w || normDia(w.dia) !== normDia(sb.dia) || w.pts.length !== 2) continue;
+            const wp = near(w.pts[0], corner) ? w.pts.slice().reverse() : w.pts.slice();   // 먼 끝 → 모서리
+            const body = end === 'S' ? sb.pts.slice(1) : sb.pts.slice(0, -1);
+            const pts = end === 'S' ? dropCollinear([...wp, ...body]) : dropCollinear([...body, ...wp.slice().reverse()]);
+            sb.pts = pts;
+            const bl = barLength(pts, sb.bendR);
+            sb.lengthRaw = bl.length; sb.length = roundBarLen(bl.length, settings.roundLen);
+            sb.straight = bl.straight; sb.bends = bl.bends;
+            sb.also = (sb.also || []).concat([{ member: w.member, face: w.face, sFrom: w.sFrom, sTo: w.sTo, lap: w.sFrom > 0 ? w.lapStart : w.lapEnd }]);
+            if (end === 'S') sb.legS = false; else sb.legE = false;
+            remove.add(w);
+        }
+    }
+    if (remove.size) for (let i = bars.length - 1; i >= 0; i--) if (remove.has(bars[i])) bars.splice(i, 1);
 }
 
 /** 부재 → 철근기호 접두어 */
@@ -839,8 +895,9 @@ export function steelAt(layout, member, face, s) {
     let As = 0, mom = 0;
     const used = [];
     for (const b of layout.bars) {
-        if (b.member !== member || b.face !== face) continue;
-        if (s < b.sFrom - 1e-6 || s > b.sTo + 1e-6) continue;
+        const own = b.member === member && b.face === face && !(s < b.sFrom - 1e-6 || s > b.sTo + 1e-6);
+        const via = !own && (b.also || []).some(q => q.member === member && q.face === face && !(s < q.sFrom - 1e-6 || s > q.sTo + 1e-6));
+        if (!own && !via) continue;
         const a = barArea(b.dia) * b.perMeter;
         const c = coverOf(layout.settings, member, face, b.layer);
         As += a; mom += a * c;
