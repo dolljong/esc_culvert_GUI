@@ -51,6 +51,7 @@ export const CHAPTERS = [
     { id: 'combos', title: '하중조합', perCheck: true },
     { id: 'analysis', title: '구조해석', perCheck: true },
     { id: 'members', title: '단면검토', perCheck: true },
+    { id: 'service', title: '사용성 검토', perCheck: true },
     { id: 'buoy', title: '부력 및 지지력 검토', perCheck: true },
     { id: 'found', title: '기초 검토', perCheck: true },
     { id: 'horz', title: '수평철근 검토', perCheck: true },
@@ -65,6 +66,7 @@ export const DEFAULT_BAR = { dia: 'D16', ctc: 250 };
 // ── 숫자 형식 ────────────────────────────────────────────────────────
 
 const fx = (v, d = 3) => (v == null || !isFinite(v) ? '-' : (Math.abs(v) < 0.5 * 10 ** -d ? 0 : v).toFixed(d));
+const n0 = (v) => (isFinite(+v) ? +v : 0);
 const f0 = (v) => fx(v, 0), f1 = (v) => fx(v, 1), f2 = (v) => fx(v, 2), f3 = (v) => fx(v, 3), f4 = (v) => fx(v, 4), f5 = (v) => fx(v, 5);
 const OK = (b, txt) => (b == null ? { v: '-' } : { v: txt || (b ? 'O.K' : 'N.G'), cls: b ? 'ok' : 'ng' });
 const num = (v, d = 3) => ({ v: fx(v, d), cls: 'num' });
@@ -450,20 +452,21 @@ export function memberResults(rep, x) {
                 const okRhoMin = fl.rho >= fl.rhoMin || As >= 4 / 3 * AsReq;
                 const okRhoMax = pm ? true : fl.rho <= fl.rhoMax;
                 // 균열
-                let cr = null;
+                let cr = null, crIn = null;
                 const Ms = Math.abs(col.Ms[AB] || 0);
                 if (Ms > 1e-6) {
                     const dia = st.bars[0] ? st.bars[0].dia : DEFAULT_BAR.dia;
                     const perM = st.bars.length ? st.bars.reduce((a, b) => a + b.perMeter, 0) : 1000 / DEFAULT_BAR.ctc;
                     const spacing = 1000 / perM;
+                    crIn = { dia, db: barD(dia), perM, spacing, cc: Math.max(10, st.cover - barD(dia) / 2), dc: st.cover };
                     try {
-                        cr = rcCrack({ ...sec, cover: Math.max(10, st.cover - barD(dia) / 2), dc: st.cover, spacing, env: envName(e.corrosion), Ec: e.Ec }, Ms * 1e6);
+                        cr = rcCrack({ ...sec, cover: crIn.cc, dc: st.cover, spacing, env: envName(e.corrosion), Ec: e.Ec }, Ms * 1e6);
                     } catch { cr = null; }
                 }
                 out.push({
                     gid: grp.id, member: grp.label, isSlab: grp.isSlab, pos: `${col.label}${grp.isSlab ? ` (${col.span + 1}경간)` : ''}`,
                     face: grp.faces[AB === 'A' ? 0 : 1], h: hf, hBase: hb, hEff, dBase: hb - st.cover, d: dd, As, bars, assumed, cover: st.cover,
-                    Mu, Pu, Ms, comb: gov.comb[AB], model: gov.model[AB], fl, pm, phiMn, okM, AsReq, rhoReq, okRhoMin, okRhoMax, cr,
+                    Mu, Pu, Ms, comb: gov.comb[AB], model: gov.model[AB], fl, pm, phiMn, okM, AsReq, rhoReq, okRhoMin, okRhoMax, cr, crIn,
                     sf: Mu > 0 ? phiMn / Mu : Infinity,
                     col, colKey: `${grp.id}|${col.label}|${col.span}`, sR, fk,
                 });
@@ -605,14 +608,7 @@ function chMembers(rep, doc, x) {
         // 균열
         if (r.cr) {
             const cr = r.cr;
-            if (cr.method === '간격') {
-                doc.eq(`균열검토 (${e.kci}, 철근간격) : fs = ${f1(cr.fs)} MPa, κcr = ${cr.kcr}`);
-                doc.eq(`s ≤ 375(κcr/fs) − 2.5Cc 및 300(κcr/fs) → s,allow = ${f1(cr.sAllow)} mm`);
-                doc.blocks.push({ t: 'eqk', text: `☞ s = ${f1(cr.s)} mm ${cr.ok ? '≤' : '>'} ${f1(cr.sAllow)} mm : ${cr.ok ? 'O.K' : 'N.G'}` });
-            } else {
-                doc.eq(`균열검토 (${e.kci}, 균열폭) : fs = ${f1(cr.fs)} MPa, βc = ${f3(cr.betac)}, w = 1.08·βc·fs·∛(dc·A)×10⁻⁵`);
-                doc.blocks.push({ t: 'eqk', text: `☞ w = ${f4(cr.w)} mm ${cr.ok ? '≤' : '>'} wa = ${f4(cr.wa)} mm : ${cr.ok ? 'O.K' : 'N.G'}` });
-            }
+            doc.blocks.push({ t: 'eqk', text: `☞ 균열 검토 (${cr.method === '간격' ? `s = ${f1(cr.s)} ${cr.ok ? '≤' : '>'} ${f1(cr.sAllow)} mm` : `w = ${f4(cr.w)} ${cr.ok ? '≤' : '>'} ${f4(cr.wa)} mm`}) : ${cr.ok ? 'O.K' : 'N.G'} — 상세는 '사용성 검토' 참조` });
         }
     }
     // 전단
@@ -693,6 +689,51 @@ function selfWeightTable(rep, doc, x) {
     doc.table([['번호', '구분', '형상', 'b (m)', 'h (m)', 'A (m²)', 'γc (kN/m³)', 'W (kN/m)', 'x (m)', 'W·x (kN·m/m)']], rows);
     doc.eq(`x : 좌측 외면에서 각 구역 도심까지 거리, 합력 위치 x̄ = ΣW·x / ΣW = ${f3(sWx)} / ${f3(sW)} = ${f3(sW ? sWx / sW : 0)} m`);
     doc.eq(`구체자중 Wc = ΣW = ${f3(sW)} kN/m (ΣA = ${(sp.A / 1e6).toFixed(4)} m² × γc ${gc})`);
+}
+
+/** 사용성 검토 (균열) — ACulvert '사용성 검토': 요약표 + 위치별 χ, fs, Cc, 허용간격 식 */
+function chService(rep, doc, x) {
+    const res = resOf(rep, x).filter(r => r.cr);
+    if (!res.length) { doc.note('사용하중 모멘트가 없어 균열 검토 위치가 없습니다.'); return; }
+    const e = rep.d.env;
+    const kci = e.kci || 'KCI2007';
+    const fsCap = 2 / 3 * e.fy;
+    doc.h2('검토 결과 요약');
+    const byWidth = res[0].cr.method === '균열폭';
+    doc.table([byWidth
+        ? ['부재', '위치', '인장면', 'Ms (kN·m)', 'fs (MPa)', 'w (mm)', 'wa (mm)', '판정']
+        : ['부재', '위치', '인장면', 'Ms (kN·m)', '인장응력 fs (MPa)', '철근간격 S (mm)', '최대간격 Sa (mm)', '판정']],
+        res.map(r => byWidth
+            ? [r.member, r.pos, r.face, num(r.Ms, 3), num(Math.min(r.cr.fs, fsCap), 3), num(r.cr.w, 4), num(r.cr.wa, 4), OK(r.cr.ok)]
+            : [r.member, r.pos, r.face, num(r.Ms, 3), num(Math.min(r.cr.fs, fsCap), 3), num(r.cr.s, 1), num(r.cr.sAllow, 3), OK(r.cr.ok)]));
+    doc.h2('검토 방법');
+    if (byWidth) {
+        doc.eq(`${kci} : w = 1.08·βc·fs·∛(dc·A) × 10⁻⁵ ≤ wa (환경 '${e.corrosion}' 허용균열폭 = 계수 × 피복두께)`);
+    } else {
+        doc.eq(`${kci} : 철근 중심간격 S ≤ Sa = min[375(κcr/fs) − 2.5Cc, 300(κcr/fs)]`);
+        doc.eq(`κcr = ${envName(e.corrosion) === '건조' ? 280 : 210} (${e.corrosion}), Cc : 인장철근 표면 ~ 콘크리트 표면 두께 (mm)`);
+    }
+    doc.eq(`fs = Ms / [As·(d − χ/3)],  χ = −nAs/b + (nAs/b)·√[1 + 2bd/(nAs)],  n = Es/Ec,  fs ≤ 2/3·fy = ${f1(fsCap)} MPa`);
+    let cur = null;
+    for (const r of res) {
+        if (r.member !== cur) { doc.h2(`${r.member}`); cur = r.member; }
+        const cr = r.cr, ci = r.crIn || {};
+        const fsU = Math.min(cr.fs, fsCap);
+        doc.h3(`${r.pos} — ${r.face} 인장`);
+        doc.eq(`① 응력 산정 : Ms = ${f3(r.Ms)} kN·m, b = 1000 mm, d = ${f1(r.d)} mm, As = ${f2(r.As)} mm² (${r.bars}), n = ${cr.n}`);
+        doc.eq(`χ = −${cr.n}×${f2(r.As)}/1000 + ${cr.n}×${f2(r.As)}/1000 × √[1 + 2×1000×${f1(r.d)}/(${cr.n}×${f2(r.As)})] = ${f3(cr.x)} mm`);
+        doc.eq(`fs = ${f3(r.Ms)}×10⁶ / [${f2(r.As)} × (${f1(r.d)} − ${f3(cr.x)}/3)] = ${f3(cr.fs)} MPa${fsU < cr.fs - 1e-9 ? ` > 2/3·fy → fs = ${f1(fsU)} MPa 적용` : ''}`);
+        if (cr.method === '균열폭') {
+            doc.eq(`② 균열폭 : βc = (h − χ)/(d − χ) = ${f3(cr.betac)}, dc = ${f1(ci.dc)} mm, A = 2·dc·b / 철근수 = ${f1(2 * n0(ci.dc) * 1000 / n0(ci.perM || 1))} mm²`);
+            doc.eq(`w = 1.08 × ${f3(cr.betac)} × ${f1(fsU)} × ∛(${f1(ci.dc)} × ${f1(2 * n0(ci.dc) * 1000 / n0(ci.perM || 1))}) × 10⁻⁵ = ${f4(cr.w)} mm`);
+            doc.blocks.push({ t: 'eqk', text: `☞ w = ${f4(cr.w)} mm ${cr.ok ? '≤' : '>'} wa = ${f4(cr.wa)} mm  ∴ ${cr.ok ? 'O.K' : 'N.G'}` });
+        } else {
+            const cc = n0(ci.cc);
+            doc.eq(`② 철근의 최대 중심간격 : Cc = ${f1(ci.dc)} − ${f1(ci.db)}/2 = ${f2(cc)} mm`);
+            doc.eq(`375 × (${cr.kcr} / ${f2(fsU)}) − 2.5 × ${f2(cc)} = ${f2(375 * cr.kcr / fsU - 2.5 * cc)} mm,  300 × (${cr.kcr} / ${f2(fsU)}) = ${f2(300 * cr.kcr / fsU)} mm → Sa = ${f2(cr.sAllow)} mm`);
+            doc.blocks.push({ t: 'eqk', text: `☞ S = 1000 / ${f2(ci.perM)} EA = ${f2(cr.s)} mm ${cr.ok ? '≤' : '>'} Sa = ${f2(cr.sAllow)} mm  ∴ ${cr.ok ? 'O.K' : 'N.G'}` });
+        }
+    }
 }
 
 function chBuoy(rep, doc, x) {
@@ -1039,7 +1080,7 @@ function chApproach(rep, doc) {
     });
 }
 
-const BUILDERS = { summary: chSummary, joint: chJoint, approach: chApproach, design: chDesign, section: chSection, loads: chLoads, combos: chCombos, analysis: chAnalysis, members: chMembers, buoy: chBuoy, found: chFound, horz: chHorz, girder: chGirder };
+const BUILDERS = { summary: chSummary, joint: chJoint, approach: chApproach, design: chDesign, section: chSection, loads: chLoads, combos: chCombos, analysis: chAnalysis, members: chMembers, service: chService, buoy: chBuoy, found: chFound, horz: chHorz, girder: chGirder };
 
 // ── 메인 ─────────────────────────────────────────────────────────────
 
