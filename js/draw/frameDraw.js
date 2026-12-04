@@ -44,7 +44,7 @@ export function drawModel(d, model, opts = {}) {
     });
     if (opts.restraint !== false) {
         for (const s of model.springs) {
-            if (s.stab) continue;
+            if (s.stab || s.shear) continue;   // 전단스프링은 그리지 않음
             const n = model.nodes[s.node];
             const x = n.x * K, y = n.y * K, L = th * 1.1;
             if (s.dir === 'y') {
@@ -158,12 +158,12 @@ export function drawDisplacement(d, model, res, opts = {}) {
 export function drawReactions(d, model, res) {
     const th = d.textHeight;
     let mx = 0;
-    res.springForces.forEach((f, k) => { if (model.springs[k].dir === 'y' && !model.springs[k].stab) mx = Math.max(mx, Math.abs(f)); });
+    res.springForces.forEach((f, k) => { if (model.springs[k].dir === 'y' && !model.springs[k].stab && !model.springs[k].shear) mx = Math.max(mx, Math.abs(f)); });
     if (mx < 1e-9) return;
     const size = Math.max(...model.nodes.map(n => n.x)) * K;
     const k = size * 0.12 / mx;
     model.springs.forEach((s, i) => {
-        if (s.dir !== 'y' || s.stab) return;
+        if (s.dir !== 'y' || s.stab || s.shear) return;
         const n = model.nodes[s.node];
         const f = res.springForces[i];
         const q = f / (s.trib || 1);

@@ -128,13 +128,19 @@ export function designForces(p, c, k = 0) {
             // 면별로 해석모델(상시/지진) 중 가장 큰 모멘트를 택한다
             const models = (col.model || '자동') === '자동' ? Object.keys(KINDS) : [col.model];
             const M = { A: 0, B: 0 }, Ms = { A: 0, B: 0 }, Nat = { A: 0, B: 0 }, comb = { A: '', B: '' }, modelOf = { A: '-', B: '-' };
+            const byModel = {};   // 단면력 비교표용: 모델별 면 모멘트
+            const Vby = {};
             for (const mdl of models) {
                 const kinds = KINDS[mdl].filter(k2 => r.combos.some(x => x.kind === k2));
                 if (!kinds.length) continue;
                 const e = r.envelope(kinds, id, col.s);
+                const bm = byModel[mdl] = { A: 0, B: 0 };
+                const ev = r.envelope(kinds, id, col.sV ?? col.s);
+                Vby[mdl] = Math.max(Math.abs(ev.Vmax || 0), Math.abs(ev.Vmin || 0));
                 for (const [v, n, nm] of [[e.Mmax, e.at.MmaxN, e.at.Mmax], [e.Mmin, e.at.MminN, e.at.Mmin]]) {
                     if (!isFinite(v) || Math.abs(v) < 1e-9) continue;
                     const f = tensionFace(id, v);
+                    if (Math.abs(v) > Math.abs(bm[f])) bm[f] = v;
                     if (Math.abs(v) > Math.abs(M[f])) { M[f] = v; Nat[f] = n; comb[f] = nm; modelOf[f] = mdl; }
                 }
             }
@@ -148,7 +154,7 @@ export function designForces(p, c, k = 0) {
             const gV = governingV(r, id, col.sV ?? col.s, col.modelV || '자동');
             return {
                 ...col,
-                govModel: gv.model, modelOf,
+                govModel: gv.model, modelOf, byModel, Vby,
                 M, Ms, N: Nat, comb,
                 V: gV ? gV.V : 0, NV: gV ? gV.N : 0, combV: gV ? gV.at : '', govModelV: gV ? gV.model : '-',
             };

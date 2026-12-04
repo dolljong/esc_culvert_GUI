@@ -56,7 +56,7 @@ export function buildModel(c, bi = 0, opts = {}) {
     // 지반 스프링 (하부슬래브 절점, 연직 압축 + 수평)
     const springs = [];
     const kv = opts.kv || 50000;
-    const kvH = opts.kvH || kv / 3;
+    const kvH = opts.kvH || (opts.shearLambda ? opts.shearLambda * kv : kv / 3);
     const botNodes = [...new Set(groups.bottom.flatMap(m => [members[m].i, members[m].j]))].sort((a, b) => nodes[a].x - nodes[b].x);
     // 기초 폭: 외측벽 외면 + 부상방지저판 (끝 절점 지배폭에 내민 길이 포함)
     const ext0 = fm.g.walls[0].t / 2000 + (fm.g.antiFloat ? fm.g.antiFloat.brW / 1000 : 0);
@@ -82,6 +82,17 @@ export function buildModel(c, bi = 0, opts = {}) {
                 const yL = k > 0 ? (nodes[ns[k - 1]].y + nodes[n].y) / 2 : nodes[n].y;
                 const yU = k < ns.length - 1 ? (nodes[ns[k + 1]].y + nodes[n].y) / 2 : nodes[n].y;
                 springs.push({ node: n, dir: 'x', k: opts.wallKh * (yU - yL), wall: id });
+                // 측벽 전단스프링 Kss = λ·Kh (연직)
+                if (opts.shearLambda) springs.push({ node: n, dir: 'y', k: opts.shearLambda * opts.wallKh * (yU - yL), wall: id, shear: true });
+            });
+        }
+        // 상부슬래브 전단스프링 Ksb = λ·Kv (수평) — 지반 연직 Kv 는 기초 kv 를 쓴다
+        if (opts.shearLambda && groups.top) {
+            const ns = [...new Set(groups.top.flatMap(m => [members[m].i, members[m].j]))].sort((a, b) => nodes[a].x - nodes[b].x);
+            ns.forEach((n, k) => {
+                const xL = k > 0 ? (nodes[ns[k - 1]].x + nodes[n].x) / 2 : nodes[n].x;
+                const xR = k < ns.length - 1 ? (nodes[ns[k + 1]].x + nodes[n].x) / 2 : nodes[n].x;
+                if (xR - xL > 1e-9) springs.push({ node: n, dir: 'x', k: opts.shearLambda * kv * (xR - xL), shear: true, top: true });
             });
         }
     }

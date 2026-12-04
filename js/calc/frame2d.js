@@ -17,26 +17,52 @@ import { loadCases } from './loads.js';
 import { combos as comboList } from './combos.js';
 import { getDesign } from './design.js';
 import { checkCondition, getChecks } from './loadHelpers.js';
-import { verticalSubgrade, deformationModulus } from './bearing.js';
+import { deformationModulus } from './bearing.js';
+import { isMoving } from './movingLoad.js';
+import { skewSection, skewFactor } from './sectionGeom.js';
 
 const cache = new Map();
 
 /** 기초 지반의 N 값 (검토단면 보링 → 기초 하면 위치 지층) */
-function baseN(cond) {
+/** 기초 하면 위치의 지층 (없으면 null) */
+function baseLayer(cond) {
     const b = cond.row && cond.row.boring;
     if (b && b.layers && b.layers.length) {
         const depth = (+b.topEl || cond.groundEl) - cond.botEl;
         let acc = 0;
         for (const L of b.layers) {
             acc = +L.dH > acc ? +L.dH : acc + (+L.dH || 0);   // dH 누적값 / 두께 모두 허용
-            if (acc >= depth - 1e-6) return +L.N || 10;
+            if (acc >= depth - 1e-6) return L;
         }
-        return +b.layers[b.layers.length - 1].N || 10;
+        return b.layers[b.layers.length - 1];
     }
-    return 15;
+    return null;
 }
 
-/** 지반반력계수 (상시/지진시) */
+function baseN(cond) {
+    const L = baseLayer(cond);
+    return L ? (+L.N || 10) : 15;
+}
+
+/** 연직방향 지반반력계수 보정지수 (설계선택사항 ▸ 연직방향 지반 반력계수) */
+export function kvExponent(kvSoil) {
+    if (/혼합/.test(kvSoil || '')) return { ex: -3 / 4, txt: '-3/4' };
+    if (/점성/.test(kvSoil || '')) return { ex: -1, txt: '-1' };
+    if (/사질/.test(kvSoil || '')) return { ex: -1 / 2, txt: '-1/2' };
+    return { ex: -3 / 4, txt: '-3/4' };
+}
+
+/** 기초부 설정(직접기초)의 Eo 입력: { direct, mult } */
+function eoInput(c, bi) {
+    const blk = c && c.foundation && c.foundation.blocks && c.foundation.blocks[bi];
+    const dr = blk && blk.direct;
+    return { direct: dr ? +dr.EoDirect || 0 : 0, mult: dr && +dr.EoMult > 0 ? +dr.EoMult : 2800 };
+}
+
+/**
+ * 지반반력계수 (상시/지진시) — 해석과 화면(검토위치 ▸ 기초부 설계검토)이 같이 쓴다.
+ * kv = kv0·(Bv/0.3)^ex, kv0 = (1/0.3)·α·Eo, Eo = 기초부 설정 직접입력 또는 계수×N (기본 2800·N)
+ */
 export function subgrade(p, c, cond) {
     const d = getDesign(p);
     const o = d.opt;
@@ -45,22 +71,42 @@ export function subgrade(p, c, cond) {
     const bl = (c.joints && c.joints[cond.bi + 1]) ? +c.joints[cond.bi + 1].dist : 10;
     const L = o.bvDir === '종방향' ? bl : B;
     const N = baseN(cond);
-    const Eo = deformationModulus(0, 2800, N);
+    const eo = eoInput(c, cond.bi);
+    const Eo = deformationModulus(eo.direct, eo.mult, N);
     if (o.kvMode === '사용하지않음') return { mode: 'fixed', N, Eo, B, kv: 0, kvEq: 0, lines: ['지반반력계수 미사용 (하부 고정지점)'] };
     if (o.kvMode === 'Terzaghi 보정식 사용자입력' && +o.kvUser > 0) {
         return { mode: 'user', N, Eo, B, kv: +o.kvUser, kvEq: +o.kvUser * (+o.alphaSeis || 2) / (+o.alphaStatic || 1), lines: [`kv = ${o.kvUser} kN/m³ (사용자입력)`] };
     }
     const aS = +o.alphaStatic || 1, aE = +o.alphaSeis || 2;
-    const kv = verticalSubgrade(Eo, B, L, aS);
-    const kvEq = verticalSubgrade(Eo, B, L, aE);
-    const Bv = Math.sqrt(B * L);
+    const { ex, txt } = kvExponent(o.kvSoil);
+    const Bv = Math.sqrt(Math.max(1e-6, B * L));
+    const kv0 = (1 / 0.3) * Eo;
+    const kv = aS * kv0 * Math.pow(Bv / 0.3, ex);
+    let kvEq = aE * kv0 * Math.pow(Bv / 0.3, ex);
+    const eqLines = [];
+    if (o.eqKvDyn) {
+        // 지진시: 동적 변형계수 Ed = 2(1+ν)·γ/g·Vs², Vs = 비율 × Vo (Vo = 80·N^(1/3), 점성토 계수 × N^(1/3))
+        const lay = baseLayer(cond) || {};
+        const Nn = Math.max(1, Math.min(50, N));
+        const Vo = +lay.vs > 0 ? +lay.vs : (lay.soil === '점성토' ? (+o.clayVs || 100) : 80) * Math.cbrt(Nn);
+        const r = +o.eqVsRatio > 0 ? +o.eqVsRatio : 0.5;
+        const gam = +lay.gamma || 19, nu = +d.env.nuS || 0.4;
+        const Gd = gam / 9.81 * (r * Vo) ** 2, Ed = 2 * (1 + nu) * Gd;
+        kvEq = aE * (Ed / 0.3) * Math.pow(Bv / 0.3, ex);
+        eqLines.push(
+            `지진시 : Vo = ${+lay.vs > 0 ? '입력' : `${lay.soil === '점성토' ? (+o.clayVs || 100) : 80}·N^(1/3)`} = ${Vo.toFixed(1)} m/s, Vs = ${r}·Vo = ${(r * Vo).toFixed(1)} m/s`,
+            `   Gd = γ/g·Vs² = ${gam}/9.81 × ${(r * Vo).toFixed(1)}² = ${Gd.toFixed(1)} kN/m², Ed = 2(1+ν)Gd = 2 × (1 + ${nu}) × ${Gd.toFixed(1)} = ${Ed.toFixed(1)} kN/m²`,
+            `   kvE = (1/0.3)·α·Ed·(Bv/0.3)^(${txt}) = ${kvEq.toFixed(0)} kN/m³ (α = ${aE})`,
+        );
+    }
     return {
-        mode: 'calc', N, Eo, B, L, Bv, kv, kvEq,
+        mode: 'calc', N, Eo, B, L, Bv, kv, kvEq, ex,
         lines: [
-            `Eo = 2800·N = 2800 × ${N} = ${Eo.toFixed(0)} kN/m²`,
-            `Bv = √(B·L) = √(${B.toFixed(3)} × ${L.toFixed(3)}) = ${Bv.toFixed(3)} m`,
+            eo.direct > 0 ? `Eo = ${Eo.toFixed(0)} kN/m² (기초부 설정 직접입력)` : `Eo = ${eo.mult}·N = ${eo.mult} × ${N} = ${Eo.toFixed(0)} kN/m²`,
+            `Bv = √(B·L) = √(${B.toFixed(3)} × ${L.toFixed(3)}) = ${Bv.toFixed(3)} m (${o.bvDir})`,
             `kv0 = (1/0.3)·α·Eo  (상시 α=${aS}, 지진시 α=${aE})`,
-            `kv = kv0·(Bv/0.3)^(-3/4) = ${kv.toFixed(0)} kN/m³ (상시), ${kvEq.toFixed(0)} kN/m³ (지진시)`,
+            o.eqKvDyn ? `kv = kv0·(Bv/0.3)^(${txt}) = ${kv.toFixed(0)} kN/m³ (상시)  [${o.kvSoil}]` : `kv = kv0·(Bv/0.3)^(${txt}) = ${kv.toFixed(0)} kN/m³ (상시), ${kvEq.toFixed(0)} kN/m³ (지진시)  [${o.kvSoil}]`,
+            ...eqLines,
         ],
     };
 }
@@ -120,29 +166,45 @@ export function analyze(p, c, checkIndex = 0, opts = {}) {
 
     const cond = checkCondition(p, c, k, 'calc');
     const d = getDesign(p);
+    // 사각암거 경사지간: 수평 치수를 1/sinθ 배 한 단면으로 해석 (지반반력계수·검토조건은 원래 단면)
+    const sk = skewFactor(c, cond.bi, d.opt.skew);
+    const c0 = c;
+    if (sk.k > 1) {
+        c = { ...c, section: skewSection(c.section, sk.k), blockSections: (c.blockSections || []).map(s => skewSection(s, sk.k)) };
+    }
     const E = (+d.env.Ec || 26986) * 1000;
-    const sg = subgrade(p, c, cond);
+    const sg = subgrade(p, c0, cond);
     const gap = (+d.opt.springGap || 500) / 1000;
     const wallGap = (+d.opt.wallSpringGap || 500) / 1000;
     const cases = loadCases(p, c, k);
     const seisCase = cases.find(cs => cs.seis && cs.seis.method === '응답변위법');
-    const model = withSupports(buildModel(c, cond.bi, { E, springGap: gap, wallGap, kv: sg.kv, springMode: d.opt.soil2dStatic, nlFix: d.opt.nlFix }), sg);
+    // 이동하중은 위치별 결과를 중첩하므로 상시 지반은 선형 Spring 으로 모델링 (매뉴얼: 이동하중 선택시 SPRING)
+    const staticMode = isMoving(d) ? 'Spring' : d.opt.soil2dStatic;
+    const model = withSupports(buildModel(c, cond.bi, { E, springGap: gap, wallGap, kv: sg.kv, springMode: staticMode, nlFix: d.opt.nlFix }), sg);
     const modelEq = withSupports(buildModel(c, cond.bi, {
         E, springGap: gap, wallGap, kv: sg.kvEq || sg.kv, springMode: d.opt.soil2dSeis, nlFix: d.opt.nlFix,
         wallKh: seisCase ? seisCase.seis.kh : 0,
+        shearLambda: seisCase && d.opt.eqShearSpring ? (+d.opt.eqLambda || 1 / 3) : 0,
     }), sg);
 
-    const caseRes = [];
+    // 이동하중: 위치(variant)마다 하중경우를 만든다 (key = 'LIVEMV#3'). 원래 key 는 첫 위치 결과.
+    const solveCases = [];
     for (const cs of cases) {
+        solveCases.push(cs);
+        if (cs.moving) cs.moving.forEach((v, j) => solveCases.push({ ...cs, key: `${cs.key}#${j}`, name: `${cs.name} ${v.name}`, items: v.items, moving: null, variantOf: cs.key }));
+    }
+    const caseRes = [];
+    for (const cs of solveCases) {
         const eq = cs.cat === '지진하중';
         const m = eq ? modelEq : model;
         let res = null, error = null;
         try { res = solve(m, toSolverLoad(m, cs)); } catch (e) { error = e.message; }
-        caseRes.push({ key: cs.key, name: cs.name, cat: cs.cat, eq, lc: cs, res, error, model: m });
+        caseRes.push({ key: cs.key, name: cs.name, cat: cs.cat, eq, lc: cs, res, error, model: m, variantOf: cs.variantOf || null });
     }
+    const movingKeys = cases.filter(cs => cs.moving).map(cs => ({ key: cs.key, n: cs.moving.length, names: cs.moving.map(v => v.name) }));
     const cbs = comboList(p, c, k);
     const comboRes = [];
-    for (const cb of cbs) {
+    const runCombo = (cb) => {
         const eq = cb.kind === 'eqCollapse' || cb.kind === 'eqFunction';
         const m = eq ? modelEq : model;
         let res = null, error = null;
@@ -154,9 +216,21 @@ export function analyze(p, c, checkIndex = 0, opts = {}) {
             if (bad) error = caseRes.find(x => x.key === bad).error;
             else res = superpose(parts, m);
         } else {
-            try { res = solve(m, combineLoads(m, cases, cb.factors)); } catch (e) { error = e.message; }
+            try { res = solve(m, combineLoads(m, solveCases, cb.factors)); } catch (e) { error = e.message; }
         }
         comboRes.push({ ...cb, eq, res, error, model: m });
+    };
+    for (const cb of cbs) {
+        const mv = movingKeys.find(x => cb.factors[x.key]);
+        if (!mv) { runCombo(cb); continue; }
+        // 이동하중이 들어간 조합 → 위치마다 하나씩 (이름 UL02-05), 포락은 envelope 가 한다
+        for (let j = 0; j < mv.n; j++) {
+            const factors = { ...cb.factors };
+            const f = factors[mv.key];
+            delete factors[mv.key];
+            factors[`${mv.key}#${j}`] = f;
+            runCombo({ ...cb, name: `${cb.name}-${String(j + 1).padStart(2, '0')}`, baseName: cb.name, movingPos: mv.names[j], factors });
+        }
     }
 
     const find = (name) => caseRes.find(x => x.key === name) || comboRes.find(x => x.name === name);
@@ -200,7 +274,9 @@ export function analyze(p, c, checkIndex = 0, opts = {}) {
         return out;
     }
 
-    const result = { cond, kv: sg, design: d, model, modelEq, cases: caseRes, combos: comboRes, force, envelope, stations, groupPath: (gname) => groupPath(model, gname), checkIndex: k };
+    if (model.fm) model.fm.skew = sk.k;
+    if (modelEq.fm) modelEq.fm.skew = sk.k;
+    const result = { cond, kv: sg, design: d, skew: sk, model, modelEq, cases: caseRes, combos: comboRes, force, envelope, stations, groupPath: (gname) => groupPath(model, gname), checkIndex: k };
     cache.set(key, result);
     return result;
 }

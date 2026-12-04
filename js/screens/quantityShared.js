@@ -216,6 +216,7 @@ export function optionsDialog(ctx) {
                 ['엑셀로 출력시 산출근거 셀 참조', chkCell(() => draft.refBasis, v => { draft.refBasis = v; }, '셀 참조', '셀 참조 안함')],
                 ['철근 할증율 적용', chkCell(() => draft.rebarWaste, v => { draft.rebarWaste = v; }, '적용', '적용 안함')],
                 ['옹벽수량을 총괄집계표에 합산', chkCell(() => draft.wallInTotal, v => { draft.wallInTotal = v; }, '적용', '적용 안함')],
+                ['토공 터파기 끝단 경사부', custom('select', () => draft.earthEnds || '양단', set(v => { draft.earthEnds = v; }), { options: ['양단', '시점만', '없음'], hint: '암거 시·종점 바깥의 종방향 터파기 경사부. ACulvert 성과품은 시점만 계산합니다.' })],
             ].map(([t, cell]) => ({ head: [{ t, cs: 2 }], cells: [cell] }));
             OUTPUT_ITEMS.forEach(([k, t], i) => rows.push({
                 head: i === 0 ? [{ t: '출력선택사항', rs: OUTPUT_ITEMS.length }, { t }] : [{ t }],

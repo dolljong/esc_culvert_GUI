@@ -36,8 +36,10 @@
 //     temp: { on, dT, gradOn, grad, shrinkOn, shrink, shrinkBottom, tempBottom },
 //     itemOver: {key: 'Hv'}, over: {key: items[]}, user: [{key, name, cat, item, items[]}] }
 
-import { getDesign, culvertK, K0, KaRankine, KaeMO, seisFor, DB_WHEEL, SITE_FA } from './design.js';
+import { getDesign, culvertK, K0, KaRankine, KaeMO, seisFor, DB_WHEEL, SITE_FA, SITE_FV } from './design.js';
 import { checkCondition, frameModel, haunchArea } from './loadHelpers.js';
+import { isMoving, movingLive } from './movingLoad.js';
+import { culvertLength } from '../core/model.js';
 
 export const LOAD_CATS = ['고정하중', '토압', '수압', '활하중', '온도하중', '지진하중', '사용자하중'];
 
@@ -147,15 +149,38 @@ export function responseDisp(d, cond, kind = 'BOX') {
     const Gm = gam / G_ACC * Vs * Vs;
     const E0 = 2 * (1 + (+d.env.nuS || 0.4)) * Gm;
     const Fa = SITE_FA[cu.site] || 1.4;
-    const Sa = 2.5 * Fa * s.A * G_ACC;
+    const o = d.opt || {};
+    const Ca = Fa * s.A, Cv = (SITE_FV[cu.site] || 2.0) * s.A;
+    const hD = +o.eqDampH || 0.2;
+    const Cd = o.eqCd ? 1.5 / (40 * hD + 1) + 0.5 : 1;
+    let Sa, saTxt;
+    if (o.eqTsBranch) {
+        const Ts = Cv / (2.5 * Ca), To = 0.2 * Ts;
+        if (Tg < To) { Sa = (Ca + 1.5 * Ca / To * Tg) * G_ACC * Cd; saTxt = `TG < To → Sa = [Ca + 1.5Ca·TG/To]·g·Cd`; }
+        else if (Tg < Ts) { Sa = 2.5 * Ca * G_ACC * Cd; saTxt = `To ≤ TG < Ts → Sa = 2.5·Ca·g·Cd`; }
+        else { Sa = Cv * G_ACC * Cd / Tg; saTxt = `TG ≥ Ts → Sa = Cv·g·Cd/TG`; }
+        lines.push(`  Ca = Fa·A = ${f3(Ca)}, Cv = Fv·A = ${f3(Cv)}, Ts = Cv/(2.5Ca) = ${f3(Ts)} s, To = 0.2Ts = ${f3(To)} s`);
+    } else { Sa = 2.5 * Fa * s.A * G_ACC * Cd; saTxt = `Sa = 2.5·Fa·A·g${o.eqCd ? '·Cd' : ''}`; }
+    if (o.eqCd) lines.push(`  감쇠율 보정계수 Cd = 1.5/(40h+1) + 0.5 = 1.5/(40×${hD}+1) + 0.5 = ${f3(Cd)} (h = ${hD})`);
     const Sv = Sa * Tg / (2 * Math.PI);
     const u = (zz) => 2 / (Math.PI ** 2) * Sv * Tg * Math.cos(Math.PI * zz / (2 * H));
     const tau = (zz) => Gm / (Math.PI * H) * Sv * Tg * Math.sin(Math.PI * zz / (2 * H));
     const acc = (zz) => (2 * Math.PI / Tg) ** 2 * u(zz);
     lines.unshift(`응답변위법: 기반면 깊이 H = ${f3(H)} m, 지진가속도계수 A = ${s.A}, 지반종류 ${cu.site} (Fa = ${Fa})`);
     lines.push(`  TG' = Σ4Hi/Vsi = ${f3(Tg0)} s, TG = ${s.tgFactor}·TG' = ${f3(Tg)} s, 평균 Vs = 4H/TG = ${Vs.toFixed(1)} m/s`);
-    lines.push(`  G = γ/g·Vs² = ${Gm.toFixed(0)} kN/m², Sa = 2.5·Fa·A·g = ${f3(Sa)} m/s², Sv = Sa·TG/2π = ${f3(Sv)} m/s`);
-    return { H, Tg0, Tg, Vs, G: Gm, E0, Sv, Sa, A: s.A, Fa, u, tau, acc, lines };
+    lines.push(`  G = γ/g·Vs² = ${Gm.toFixed(0)} kN/m², ${saTxt} = ${f3(Sa)} m/s², Sv = Sa·TG/2π = ${f3(Sv)} m/s`);
+    return { H, Tg0, Tg, Vs, G: Gm, E0, Sv, Sa, A: s.A, Fa, Ca, Cd, u, tau, acc, lines };
+}
+
+/** 이동하중 산정용 단면 정보: 설계유효지간 = 최대 (내공폭 + 평균 벽두께), 구조물 폭, 차도폭 자동값(암거 연장) */
+export function movingInfo(c, g, L, WLh, WRh) {
+    const ts = [g.WL, g.WR, ...(g.walls || []).filter(w => w.kind === 'mid').map(w => w.t)].filter(t => +t > 0);
+    const tAvg = ts.length ? ts.reduce((a, b) => a + +b, 0) / ts.length : 0;
+    const cells = g.kind === 'DOUBLE' ? g.cells.filter(cc => cc.floor === 2) : g.cells;
+    const Bmax = Math.max(...cells.map(cc => cc.B || 0), 0);
+    let roadWAuto = 0;
+    try { roadWAuto = culvertLength(c); } catch { roadWAuto = 0; }
+    return { L, span: (Bmax + tAvg) / 1000, W: g.W / 1000, WLh, WRh, roadWAuto };
 }
 
 // ── 메인 ─────────────────────────────────────────────────────────────
@@ -192,7 +217,8 @@ export function loadCases(p, c, checkIndex = 0) {
     const tp = cond.pave.t, qp = cond.pave.q;
     const tm = cond.mortar, qm = tm * env.gMortar;
     const hs = Math.max(0, zTop - tp - tm);        // 상부 흙 두께
-    const alpha = +d.live.vFactor || 1;
+    // 연직토압 할증계수: 수동 입력 또는 자동 αH = 1.05 − 0.025·h ≥ 0.875 (토피 h > 2 m, h ≤ 2 m 는 1.0)
+    const alpha = d.live.vAuto ? (zTop > 2 ? Math.max(0.875, 1.05 - 0.025 * zTop) : 1.0) : (+d.live.vFactor || 1);
     const sur = cond.surcharge || 0;
 
     // ── SW 구체자중 ──
@@ -231,7 +257,16 @@ export function loadCases(p, c, checkIndex = 0) {
             const tAvg = g.kind === 'U' ? (mm(g.WB) + mm(g.WT)) / 2 : w.t;
             const ww = gc * tAvg * w.colFactor * clear / wallH(w);
             items.push({ target: w.id, kind: 'dist', w1: +ww.toFixed(4), w2: +ww.toFixed(4), dir: 'gravity' });
-            text.push(`${w.label}: w = γc × t${w.colFactor < 1 ? ' × (기둥폭/CTC)' : ''} × (순높이/부재길이) = ${gc} × ${f3(tAvg)}${w.colFactor < 1 ? ' × ' + w.colFactor.toFixed(3) : ''} × ${f3(clear)}/${f3(wallH(w))} = ${f3(ww)} kN/m`);
+            text.push(`${w.label}: w = γc × t${w.colFactor < 1 ? ' × (기둥 환산비 Σt/Lb)' : ''} × (순높이/부재길이) = ${gc} × ${f3(tAvg)}${w.colFactor < 1 ? ' × ' + w.colFactor.toFixed(3) : ''} × ${f3(clear)}/${f3(wallH(w))} = ${f3(ww)} kN/m`);
+        }
+        // U형 덮개 (단면 제원 > 기타제원): 덮개 하중 kN/m 를 양 측벽 상단에 각각 절점하중으로 (덮개 받침 반력으로 봄)
+        const cov = g.kind === 'U' && g.sec && g.sec.cover;
+        if (cov && cov.use && +cov.load > 0) {
+            const P = +cov.load;
+            for (const w of walls.filter(x => x.id === 'left' || x.id === 'right')) {
+                items.push({ target: w.id, kind: 'point', pos: +wallH(w).toFixed(4), P: +P.toFixed(4), dir: 'gravity' });
+            }
+            text.push(`덮개 하중: P = ${f3(P)} kN/m → 좌·우 측벽 상단 절점에 각각 ${f3(P)} kN`);
         }
         if (wing) {
             const P = gc * wing.w * wing.t;
@@ -253,7 +288,7 @@ export function loadCases(p, c, checkIndex = 0) {
         if (qp > 0) text.push(`포장: ${cond.pave.lines.join(', ')} kN/m²`);
         if (qm > 0) text.push(`방수몰탈: ${f3(tm)} × ${env.gMortar} = ${f3(qm)} kN/m²`);
         if (withGW && hWet > 0) text.push(`토사: α × (γt × ${f3(hDry)} + γsub × ${f3(hWet)}) = ${alpha} × (${cu.gFill} × ${f3(hDry)} + ${cu.gFillSub} × ${f3(hWet)}) = ${f3(qsoil)} kN/m²`);
-        else text.push(`토사: α × γt × h = ${alpha} × ${cu.gFill} × ${f3(hDry)} = ${f3(qsoil)} kN/m²${alpha !== 1 ? ' (연직토압할증계수 α)' : ''}`);
+        else text.push(`토사: α × γt × h = ${alpha} × ${cu.gFill} × ${f3(hDry)} = ${f3(qsoil)} kN/m²${alpha !== 1 ? ` (연직토압할증계수 α${d.live.vAuto ? ` = 1.05 − 0.025×${f3(zTop)} ≥ 0.875` : ''})` : ''}`);
         if (sur) text.push(`상재고정하중: ${f3(sur)} kN/m²`);
         text.push(`합계 q = ${f3(q)} kN/m²`);
         if (hasTop) {
@@ -300,8 +335,15 @@ export function loadCases(p, c, checkIndex = 0) {
     }
 
     // ── 활하중 ──
-    const live = liveSurcharge(d, zTop);
-    if (hasTop) {
+    const moving = hasTop && isMoving(d) ? movingLive(d, { ...movingInfo(c, g, L, WLh, WRh), exposed: hs <= 1e-6 }) : null;
+    const live = moving ? { q: 1, lines: moving.lines, impact: moving.i } : liveSurcharge(d, zTop);
+    if (moving) {
+        const v0 = moving.variants[0] || { items: [] };
+        add({
+            key: 'LIVEMV', name: '이동하중 (DB/DL)', cat: '활하중', item: 'L', items: v0.items.map(x => ({ ...x })),
+            moving: moving.variants, text: [...moving.lines, `(하중재하도는 첫 위치 '${v0.name || '-'}' 를 표시)`],
+        });
+    } else if (hasTop) {
         const q = live.q;
         const mk = (a, b) => {
             const it = [{ target: 'top', kind: 'dist', w1: +q.toFixed(4), w2: +q.toFixed(4), dir: 'gravity' }];
@@ -403,6 +445,7 @@ export function loadCases(p, c, checkIndex = 0) {
             const Hs = mm(g.Htot);
             const khSoil = rd.E0 / 0.3 * Math.pow(Math.max(0.3, Hs) / 0.3, -0.75);
             const zB = Gel - botEl, zT = Gel - topEl;
+            const inertiaKH = /KH/.test(d.opt.eqInertia || '');
             for (const dirLR of dirs) {
                 const sg = dirLR === 'L' ? 1 : -1;
                 const items = [];
@@ -422,12 +465,14 @@ export function loadCases(p, c, checkIndex = 0) {
                 // 관성력
                 for (const gr of fm.groups) {
                     const zc = gr.kind === 'slab' ? zOfY(gr.y) : zOfY((gr.y0 + gr.y1) / 2);
-                    const kh = rd.acc(zc) / G_ACC;
+                    const kh = inertiaKH ? rd.Ca * Math.max(0, 1 - 0.015 * zc) : rd.acc(zc) / G_ACC;
                     const t = gr.kind === 'wall' ? gr.t * gr.colFactor : gr.t;
                     const w = sg * kh * gc * t;
                     items.push({ target: gr.id, kind: 'dist', w1: +w.toFixed(4), w2: +w.toFixed(4), dir: 'x' });
                 }
-                text.push(`  관성력: kh(z) = a(z)/g, a = (2π/TG)²·u(z) → 각 부재 kh × γc × t (수평)`);
+                text.push(inertiaKH
+                    ? `  관성력: kh(z) = KH·(1 − 0.015z), KH = Ca = ${f3(rd.Ca)} → 각 부재 kh × γc × t (수평)`
+                    : `  관성력: kh(z) = a(z)/g, a = (2π/TG)²·u(z) → 각 부재 kh × γc × t (수평)`);
                 add({ key: multi ? `EQ${dirLR}` : 'EQ', name: `지진하중(응답변위법${multi ? (dirLR === 'L' ? ', 좌→우' : ', 우→좌') : ''})`, cat: '지진하중', item: 'E', alt: multi ? { group: 'eq', opt: dirLR } : null, items, text, seis: { method, kh: khSoil, Tg: rd.Tg, Sv: rd.Sv, H: rd.H, A: rd.A, dir: dirLR } });
             }
         } else {
@@ -490,7 +535,7 @@ export function loadCases(p, c, checkIndex = 0) {
 
 /** 하중 케이스 메타데이터만 (조합 생성용) */
 export function caseCatalog(p, c, checkIndex = 0) {
-    return loadCases(p, c, checkIndex).map(({ items, text, ...m }) => m);
+    return loadCases(p, c, checkIndex).map(({ items, text, moving, ...m }) => ({ ...m, moving: !!moving }));
 }
 
 /** 보고서용 텍스트 */

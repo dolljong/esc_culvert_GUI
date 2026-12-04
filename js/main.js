@@ -5,6 +5,7 @@ import { createProject, normalizeProject, migrateLegacy, APP_VERSION } from './c
 import storage from './utils/storage.js';
 import { initShell, openScreen, viewCommand, toggleTree, dialogMax, setHint, updateTitle } from './ui/shell.js';
 import { confirmBox, alertBox, modal, h } from './ui/dom.js';
+import { isAcuBinary, importAcu } from './calc/acuImport.js';
 
 const AUTOSAVE_KEY = 'escculvert.autosave';
 const RECENT_KEY = 'escculvert.recent';
@@ -143,9 +144,9 @@ async function openFile() {
     if (dirty && !(await confirmBox('현재 작업을 닫고 다른 파일을 엽니다.\n저장하지 않은 변경 내용은 사라집니다. 계속하시겠습니까?', '열기'))) return;
     if (window.showOpenFilePicker) {
         try {
-            const [hd] = await window.showOpenFilePicker({ types: [{ description: 'ESC Culvert 프로젝트', accept: { 'application/json': ['.ecu', '.acu', '.json'] } }] });
+            const [hd] = await window.showOpenFilePicker({ types: [{ description: 'ESC Culvert 프로젝트 / ACulvert 파일', accept: { 'application/octet-stream': ['.ecu', '.acu', '.json'] } }] });
             const f = await hd.getFile();
-            loadText(await f.text(), f.name);
+            await loadFile(f);
             fileHandle = hd.name.endsWith('.ecu') ? hd : null;
             return;
         } catch (e) {
@@ -156,9 +157,41 @@ async function openFile() {
     inp.value = '';
     inp.onchange = async () => {
         const f = inp.files[0];
-        if (f) loadText(await f.text(), f.name);
+        if (f) await loadFile(f);
     };
     inp.click();
+}
+
+/** 파일 열기: ACulvert 이진 .acu 이면 가져오기, 아니면 프로젝트 JSON */
+async function loadFile(f) {
+    const buf = new Uint8Array(await f.arrayBuffer());
+    if (isAcuBinary(buf)) return loadAcu(buf, f.name);
+    loadText(new TextDecoder().decode(buf), f.name);
+}
+
+async function loadAcu(buf, name) {
+    let res;
+    try { res = await importAcu(buf, name.replace(/\.acu$/i, '')); } catch (e) { alertBox('ACulvert 파일을 읽지 못했습니다.\n' + e.message); return; }
+    store.replace(normalizeProject(res.project));
+    window.__acuFileName = name.replace(/\.acu$/i, '.ecu');
+    dirty = true;
+    updateTitle();
+    openScreen('section');
+    const r = res.fields;
+    const lines = [
+        `${res.header}`,
+        '',
+        '가져온 항목 (확인된 위치만):',
+        `· 단면: ${r.B.length}련, 내공 ${r.B.map(b => b / 1000).join(' + ')} m x ${r.H / 1000} m, 상부/하부슬래브 ${r.UT}/${r.LT}, 벽체 ${r.WL}/${r.WR}${r.C.length ? `, 중간벽 ${r.C.join('/')}` : ''} mm`,
+        `· 길이 ${r.length ? (r.length / 1000).toFixed(3) + ' m' : '(기본값)'}, 교차각 ${r.angS}° / ${r.angE}°`,
+        `· 헌치: ${r.haunch ? `좌상 ${r.haunch.UL.join('x')}, 우상 ${r.haunch.UR.join('x')} mm` : '없음'}`,
+        `· 재료: fck ${r.fck ?? '-'} MPa, fy ${r.fy ?? '-'} MPa (접속슬래브 ${r.fckA ?? '-'} / ${r.fyA ?? '-'} MPa)`,
+        '',
+        '하중·지반·토피·배근·날개벽·접속슬래브 등 나머지 입력은 기본값입니다. 확인 후 입력하세요.',
+        ...(r.warnings.length ? ['', '주의:', ...r.warnings.map(w => '· ' + w)] : []),
+    ];
+    alertBox(lines.join('\n'));
+    setHint(`${name} (ACulvert) 을(를) 가져왔습니다. 저장하면 .ecu 로 저장됩니다.`);
 }
 
 function loadText(text, name) {

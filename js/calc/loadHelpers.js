@@ -22,6 +22,7 @@ import { sectionGeom, frameAxes, polyArea, haunchProfile } from './sectionGeom.j
 import { elevationAt, interpTable } from './alignment.js';
 import { boringAt, layerAt } from './ground.js';
 import { getDesign } from './design.js';
+import { columnFactor } from './columnsGeom.js';
 
 export const PAVE_LAYERS = [
     { name: '표층', on: false, t: 150, gamma: 23.0 },
@@ -221,25 +222,21 @@ export function frameModel(c, bi = 0) {
     slab('bottom', yB, g.LT, '하부슬래브');
     if (g.kind !== 'U') slab('top', yT, g.UT, '상부슬래브');
     if (g.kind === 'DOUBLE') slab('middle', ax.yMid, g.MT, '중간슬래브');
-    const cols = c.columns || {};
-    const colFactor = (w) => {
-        if (!w || w.type === '연속벽체') return 1;
-        const ctc = +cols.ctc || 3000;
-        const bw = +(cols.width || cols.b) || w.t;
-        return Math.min(1, bw / ctc);
-    };
+    // 기둥형 중간벽: 기둥 배치 입력(블록별 개수·두께)으로 단위폭 환산 (columnsGeom.columnFactor)
+    const colFactor = (w, j) => (!w || w.kind !== 'mid' || w.type === '연속벽체' ? 1 : columnFactor(c, bi, j, w).factor);
     const walls = g.walls.filter(w => w.floor !== 2);
     let mi = 0;
     walls.forEach((w, i) => {
+        const j = w.kind === 'mid' ? mi : -1;
         const xc = m((w.x0 + w.x1) / 2 - x0);
         const id = w.kind === 'outer' ? (w.side === 'L' ? 'left' : 'right') : `mid:${mi++}`;
         const yTop = g.kind === 'DOUBLE' && w.kind === 'mid' ? ax.yMid : yT;
-        groups.push({ id, kind: 'wall', x: xc, y0: 0, y1: m(yTop - yB), L: m(yTop - yB), t: m(w.t), label: w.kind === 'outer' ? (w.side === 'L' ? '좌측벽' : '우측벽') : `중간벽${mi}`, colFactor: colFactor(w), wtype: w.type });
+        groups.push({ id, kind: 'wall', x: xc, y0: 0, y1: m(yTop - yB), L: m(yTop - yB), t: m(w.t), label: w.kind === 'outer' ? (w.side === 'L' ? '좌측벽' : '우측벽') : `중간벽${mi}`, colFactor: colFactor(w, j), wtype: w.type });
     });
     if (g.kind === 'DOUBLE') {
         g.walls.filter(w => w.floor === 2).forEach((w, i) => {
             const xc = m((w.x0 + w.x1) / 2 - x0);
-            groups.push({ id: `midU:${i}`, kind: 'wall', x: xc, y0: m(ax.yMid - yB), y1: m(yT - yB), L: m(yT - ax.yMid), t: m(w.t), label: `2층 중간벽${i + 1}`, colFactor: colFactor(w), wtype: w.type });
+            groups.push({ id: `midU:${i}`, kind: 'wall', x: xc, y0: m(ax.yMid - yB), y1: m(yT - yB), L: m(yT - ax.yMid), t: m(w.t), label: `2층 중간벽${i + 1}`, colFactor: colFactor({ ...w, kind: 'mid' }, i), wtype: w.type });
         });
     }
     // 요소 (지간/층 단위)

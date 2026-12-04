@@ -143,6 +143,7 @@ export function combos(p, c, checkIndex = 0) {
     const itemOn = {};
     for (const it of lc.items) itemOn[it.code] = it.on !== false;
     const out = [];
+    const dOpt = (getDesign(p).opt) || {};
     for (const kd of activeKinds(p, c, bi)) {
         const kindMeta = COMBO_KINDS.find(x => x.id === kd);
         const rows = lc.tables[kd] || [];
@@ -178,7 +179,9 @@ export function combos(p, c, checkIndex = 0) {
             const variants = cartesian(Object.values(groups).map(arr => arr.map(x => [x])));
             for (const v of variants) {
                 const factors = {};
-                for (const cs of [...fixed, ...v.flat()]) factors[cs.key] = +(row.f[cs.item]);
+                // 붕괴방지 + 응답수정계수 R = 3.0 적용 선택시 지진하중 계수 ÷ R
+                const Rdiv = kd === 'eqCollapse' && dOpt.applyR ? 3.0 : 1.0;
+                for (const cs of [...fixed, ...v.flat()]) factors[cs.key] = +(row.f[cs.item]) / (cs.item === 'E' ? Rdiv : 1);
                 if (!Object.keys(factors).length) continue;
                 n++;
                 out.push({

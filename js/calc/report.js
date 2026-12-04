@@ -20,14 +20,17 @@ import { combos as comboList, comboTable, COMBO_KINDS } from './combos.js';
 import { toSolverLoad } from './frameModel.js';
 import { designForces } from './designForces.js';
 import { flexure, requiredAs, pmCheck, shear as rcShear, crack as rcCrack, shrinkageRatio } from './rcDesign.js';
-import { mainBarLayout, steelAt, barArea, barD, memberThickness } from './rebar.js';
+import { mainBarLayout, steelAt, barArea, barD, memberThickness, hText, fyOfCat } from './rebar.js';
 import { horzLayout, horzAsAt, getHorzSet } from './rebarHorz.js';
 import { horzCheck } from './rebarCheck.js';
 import { buoyancyCheck, bearingCheck } from './buoyancy.js';
 import { pileCapacity, pileSection, defaultPileSpec } from './pile.js';
 import { getChecks, checkCondition, sectionName } from './loadHelpers.js';
-import { sectionGeom, concreteArea } from './sectionGeom.js';
+import { sectionGeom, concreteArea, slabHaunchEff } from './sectionGeom.js';
 import { columnWalls, beamColCheck, hasColumns } from './beamCol.js';
+import { hasApproach, approachCheck, bracketCheck } from './approachRebar.js';
+import { getHaunchRebar } from './rebarHaunch.js';
+import { shearLayout, spacingAt, groupXToS } from './shearBars.js';
 import { girderAnalysis } from './girder.js';
 import { girderDrawing } from '../draw/girderDraw.js';
 import { blocks as blockList } from '../core/model.js';
@@ -41,6 +44,7 @@ import { drawingToSvg } from '../draw/svgExport.js';
 // ── 장 목록 ──────────────────────────────────────────────────────────
 
 export const CHAPTERS = [
+    { id: 'summary', title: '해석 및 설계 요약', perCheck: true },
     { id: 'design', title: '설계조건', perCheck: false },
     { id: 'section', title: '단면형상', perCheck: true },
     { id: 'loads', title: '하중산정', perCheck: true },
@@ -50,6 +54,8 @@ export const CHAPTERS = [
     { id: 'buoy', title: '부력 및 지지력 검토', perCheck: true },
     { id: 'found', title: '기초 검토', perCheck: true },
     { id: 'horz', title: '수평철근 검토', perCheck: true },
+    { id: 'joint', title: '절점부 검토', perCheck: true },
+    { id: 'approach', title: '접속슬래브 검토', perCheck: false },
     { id: 'girder', title: '기둥 및 종방향 거더 검토', perCheck: false },
 ];
 
@@ -246,6 +252,7 @@ function chAnalysis(rep, doc, x) {
     const r = df.r;
     doc.h2('해석 모델');
     doc.p(`절점 ${r.model.nodes.length}개, 부재 ${r.model.members.length}개, 지반스프링 ${r.model.springs.filter(s => !s.stab).length}개`);
+    if (r.skew && r.skew.k > 1) doc.eq(`사각암거 경사지간 고려 (${rep.d.opt.skew}) : 교차각 θ = ${f3(r.skew.ang)}°, 지간방향 치수 × 1/sinθ = ${f4(r.skew.k)} (해석 모델만 적용, 단면검토 위치는 직각 단면으로 환산)`);
     try {
         const dm = newFrameDrawing(r.model);
         drawOutline(dm, r.model);
@@ -265,11 +272,46 @@ function chAnalysis(rep, doc, x) {
     }
     doc.table(head, rows);
     doc.note('부호: 모멘트는 해당 면 인장, 축력은 인장(+) / 압축(−).');
+    // 단면력 비교 (상시 / 지진시 → 적용)
+    const mdls = [...new Set(df.groups.flatMap(g => g.cols.flatMap(col => Object.keys(col.byModel || {}))))];
+    if (mdls.length > 1) {
+        doc.h2('단면력 비교 (상시 · 지진시)');
+        const hd = ['부재', '위치', '면', ...mdls.map(m => `Mu ${m}`), '적용', ...mdls.map(m => `Vu ${m}`)];
+        const rows2 = [];
+        for (const g of df.groups) for (const col of g.cols) for (const AB of ['A', 'B']) {
+            const vals = mdls.map(m => (col.byModel[m] ? col.byModel[m][AB] : 0));
+            if (vals.every(v => Math.abs(v) < 1e-6)) continue;
+            rows2.push([g.label, `${col.label}${g.isSlab ? ` (${col.span + 1}경간)` : ''}`, g.faces[AB === 'A' ? 0 : 1], ...vals.map(v => num(v, 2)), col.modelOf[AB],
+                ...mdls.map(m => num(col.Vby ? col.Vby[m] : 0, 2))]);
+        }
+        doc.table([hd], rows2);
+    }
+    // 해석 INPUT / OUTPUT
+    doc.h2('해석 INPUT (절점 · 부재)');
+    const m0 = r.model;
+    doc.table([['절점', 'x (m)', 'y (m)']], m0.nodes.map((n, i) => [i + 1, num(n.x, 3), num(n.y, 3)]));
+    doc.table([['부재', 'i', 'j', '그룹', 'A (m²)', 'I (m⁴)']], m0.members.map((mb, i) => [i + 1, mb.i + 1, mb.j + 1, mb.group || '', num(mb.A, 4), num(mb.I, 6)]));
+    const sp = m0.springs.filter(s => !s.stab);
+    if (sp.length) doc.table([['스프링', '절점', '방향', 'k (kN/m)', '압축전용']], sp.map((s, i) => [i + 1, s.node + 1, s.dir, num(s.k, 1), s.compressionOnly ? 'Y' : '']));
+    doc.h2('해석 OUTPUT (절점 변위 · 지반반력, 사용하중 조합)');
+    const svc = r.combos.filter(cb => cb.kind === 'service' && cb.res);
+    if (svc.length) {
+        const rowsO = [];
+        m0.nodes.forEach((n, i) => {
+            let dyMin = Infinity, dyMax = -Infinity;
+            for (const cb of svc) { const u = cb.res.u; if (!u) continue; const dy = u[3 * i + 1]; dyMin = Math.min(dyMin, dy); dyMax = Math.max(dyMax, dy); }
+            if (isFinite(dyMin)) rowsO.push([i + 1, num(dyMax * 1000, 3), num(dyMin * 1000, 3)]);
+        });
+        if (rowsO.length) doc.table([['절점', 'δy max (mm)', 'δy min (mm)']], rowsO);
+        const q = maxSoilReaction(r);
+        if (q.q > 0) doc.eq(`최대 지반반력 q = ${f3(q.q)} kN/m² (${q.name})`);
+    }
     const kinds = [['factored', '계수하중'], ['factoredEcc', '계수하중(최대편심)'], ['service', '사용하중'], ['eqCollapse', '지진시(붕괴방지)'], ['eqFunction', '지진시(기능수행)']];
     for (const [kind, title] of kinds) {
         const list = r.combos.filter(cb => cb.kind === kind && cb.res);
         if (!list.length) continue;
         const m = list[0].model || r.model;
+        if (!rep.opts.figures) continue;   // 그림을 넣지 않으면 포락도 계산 생략
         doc.h2(`단면력도 - ${title} (MAX/MIN)`);
         try { doc.fig(envDrawing(m, list, 'M', `BMD - ${title}`), `BMD - ${title}`); } catch (e) { doc.note('BMD 오류: ' + e.message); }
         if (kind === 'factored' || kind === 'eqCollapse') {
@@ -290,12 +332,19 @@ function faceKey(gid, AB) {
     return AB === 'A' ? 'L' : 'R';
 }
 
+/** 슬래브 주철근 좌표 s 의 기준 x (mm, 좌측벽 외면 기준) */
+export function slabXRef(g) {
+    const cells = g.kind === 'DOUBLE' ? g.cells.filter(cc => cc.floor === 1) : g.cells;
+    return g.kind === 'U' ? g.inner.x0 : cells[0].x0;
+}
+
 /** 부재군 좌표 sM (m) → 주철근 이음 기준 좌표 s (mm) */
 export function groupToRebarS(g, fm, gid, sM) {
     if (SLABS.includes(gid)) {
         const cells = g.kind === 'DOUBLE' ? g.cells.filter(cc => cc.floor === 1) : g.cells;
         const xRef = g.kind === 'U' ? g.inner.x0 : cells[0].x0;
-        return sM * 1000 + fm.x0mm - xRef;
+        const k = fm.skew > 1 ? fm.skew : 1;              // 사각 경사지간 해석 좌표 → 단면 좌표
+        return (sM * 1000 + fm.x0mm) / k - xRef;
     }
     const yTopIn = g.kind === 'U' ? g.Htot : g.LT + g.H;
     if (/^midU:/.test(gid)) return (g.LT + g.H) - (fm.yBmm + sM * 1000);
@@ -353,15 +402,22 @@ export function memberResults(rep, x) {
     const lay = x.layout;
     const out = [];
     const minShear = (isSlab) => (isSlab ? d.opt.minShearSlab : d.opt.minShearWall);
+    let shLay = null;
+    try { shLay = shearLayout(rep.p, rep.c, x.bi | 0); } catch { shLay = null; }
     for (const grp of df.groups) {
         const mem = rebarMember(grp.id);
         let h = memberThickness(g, mem) || grp.t * 1000;
         if (!h) h = grp.t * 1000;
         const isWall = !grp.isSlab;
         const asColumn = isWall && (d.opt.outerWall !== '슬래브로 검토' || !['left', 'right'].includes(grp.id));
+        const useHaunch = (grp.id === 'top' && d.opt.hEffTop) || (grp.id === 'bottom' && d.opt.hEffBot);
         for (const col of grp.cols) {
             const sR = groupToRebarS(g, fm, grp.id, col.s);
             const gov = faceGoverning(df.r, grp.id, col);
+            // 헌치 유효높이 (휨·균열 검토에만, 전단은 슬래브 두께)
+            const hEff = useHaunch ? slabHaunchEff(g, grp.id, sR + slabXRef(g)) : 0;
+            const hb = h;
+            const hf = h + hEff;
             for (const AB of ['A', 'B']) {
                 const Mu = Math.abs(gov.M[AB] || 0);
                 if (Mu < 1e-3) continue;
@@ -374,8 +430,8 @@ export function memberResults(rep, x) {
                     st = { As: barArea(DEFAULT_BAR.dia) * 1000 / DEFAULT_BAR.ctc, cover: st.cover || 80, bars: [] };
                     bars = `${DEFAULT_BAR.dia}@${DEFAULT_BAR.ctc} (가정)`;
                 }
-                const As = st.As, dd = h - st.cover;
-                const sec = { b: 1000, h, d: dd, As, fck, fy, code };
+                const As = st.As, dd = hf - st.cover;
+                const sec = { b: 1000, h: hf, d: dd, As, fck, fy, code };
                 const fl = flexure(sec);
                 const MuN = Mu * 1e6;
                 const AsReq = requiredAs(sec, MuN);
@@ -386,7 +442,7 @@ export function memberResults(rep, x) {
                     const stC = lay ? steelAt(lay, mem, faceKey(grp.id, opp), sR) : { As: 0, cover: 80 };
                     const layers = [{ As, d: dd }];
                     if (stC.As > 0) layers.push({ As: stC.As, d: stC.cover });
-                    try { pm = pmCheck({ b: 1000, h, fck, fy, code, layers }, Pu * 1e3, MuN); } catch { pm = null; }
+                    try { pm = pmCheck({ b: 1000, h: hf, fck, fy, code, layers }, Pu * 1e3, MuN); } catch { pm = null; }
                 }
                 const phiMn = pm ? pm.phiMn / 1e6 : fl.phiMn / 1e6;
                 const okM = phiMn >= Mu;
@@ -406,10 +462,50 @@ export function memberResults(rep, x) {
                 }
                 out.push({
                     gid: grp.id, member: grp.label, isSlab: grp.isSlab, pos: `${col.label}${grp.isSlab ? ` (${col.span + 1}경간)` : ''}`,
-                    face: grp.faces[AB === 'A' ? 0 : 1], h, d: dd, As, bars, assumed, cover: st.cover,
+                    face: grp.faces[AB === 'A' ? 0 : 1], h: hf, hBase: hb, hEff, dBase: hb - st.cover, d: dd, As, bars, assumed, cover: st.cover,
                     Mu, Pu, Ms, comb: gov.comb[AB], model: gov.model[AB], fl, pm, phiMn, okM, AsReq, rhoReq, okRhoMin, okRhoMax, cr,
                     sf: Mu > 0 ? phiMn / Mu : Infinity,
-                    col, colKey: `${grp.id}|${col.label}|${col.span}`,
+                    col, colKey: `${grp.id}|${col.label}|${col.span}`, sR, fk,
+                });
+            }
+        }
+    }
+    // 하부슬래브 중앙부 부모멘트 (설계선택사항 '부력앵커설치시' = 고려, 부력 N.G 로 앵커가 필요한 경우)
+    //   앵커를 각 지간 중앙의 지점으로 보고 (지간 a = L/2 인 2경간 연속), 순 양압력 w = γw·hw − γc·LT
+    //   M = w·a²/8 (지점부 하면 인장), 계수 1.4·양압력 − 0.9·자중 (LC6 부력 계수, 자중 하한)
+    if (d.opt.negMoment === '고려' && x.k != null && g.kind !== 'U') {
+        let b = null;
+        try { b = buoyancyCheck(rep.p, rep.c, x.k); } catch { b = null; }
+        const grp = df.groups.find(q => q.id === 'bottom');
+        if (b && b.anchor && grp) {
+            const mem = rebarMember('bottom');
+            const h = memberThickness(g, mem) || grp.t * 1000;
+            const wU = e.gWater * b.hw, wD = e.gRC * h / 1000;
+            for (const col of grp.cols.filter(cc => cc.label === '중앙부')) {
+                const xs = df.r.model.fm.xs;
+                const span = (xs[col.span + 1] ?? xs[xs.length - 1]) - (xs[col.span] ?? 0);
+                const a = span / 2;
+                const Mu = Math.max(0, 1.4 * wU - 0.9 * wD) * a * a / 8, Ms = Math.max(0, wU - wD) * a * a / 8;
+                if (Mu < 1e-3) continue;
+                const sR = groupToRebarS(g, fm, 'bottom', col.s);
+                const fk = faceKey('bottom', 'B');
+                let st = lay ? steelAt(lay, mem, fk, sR) : { As: 0, cover: 80, bars: [] };
+                let bars = st.As > 0 ? barText(st) : '', assumed = false;
+                if (!(st.As > 0)) { assumed = true; st = { As: barArea(DEFAULT_BAR.dia) * 1000 / DEFAULT_BAR.ctc, cover: st.cover || 80, bars: [] }; bars = `${DEFAULT_BAR.dia}@${DEFAULT_BAR.ctc} (가정)`; }
+                const dd = h - st.cover;
+                const sec = { b: 1000, h, d: dd, As: st.As, fck, fy, code };
+                const fl = flexure(sec);
+                const AsReq = requiredAs(sec, Mu * 1e6);
+                let cr = null;
+                const dia = st.bars[0] ? st.bars[0].dia : DEFAULT_BAR.dia;
+                const perM = st.bars.length ? st.bars.reduce((s2, q) => s2 + q.perMeter, 0) : 1000 / DEFAULT_BAR.ctc;
+                try { cr = rcCrack({ ...sec, cover: Math.max(10, st.cover - barD(dia) / 2), dc: st.cover, spacing: 1000 / perM, env: envName(e.corrosion), Ec: e.Ec }, Ms * 1e6); } catch { cr = null; }
+                out.push({
+                    gid: 'bottom', member: grp.label, isSlab: true, pos: `중앙부 앵커 부모멘트 (${col.span + 1}경간)`, face: grp.faces[1], h, hBase: h, hEff: 0, dBase: dd, d: dd,
+                    As: st.As, bars, assumed, cover: st.cover, Mu, Pu: 0, Ms, comb: `1.4U − 0.9D (w = ${f3(wU)} − ${f3(wD)} kN/m², a = ${f3(a)} m)`, model: '부력앵커',
+                    fl, pm: null, phiMn: fl.phiMn / 1e6, okM: fl.phiMn / 1e6 >= Mu, AsReq, rhoReq: AsReq / (1000 * dd),
+                    okRhoMin: fl.rho >= fl.rhoMin || st.As >= 4 / 3 * AsReq, okRhoMax: fl.rho <= fl.rhoMax, cr,
+                    sf: fl.phiMn / 1e6 / Mu, col, colKey: `bottom|anchor|${col.span}`, sR, fk, anchorNeg: true,
                 });
             }
         }
@@ -417,6 +513,7 @@ export function memberResults(rep, x) {
     // 전단 (위치별 1회)
     const seen = new Set();
     for (const r of out) {
+        if (r.anchorNeg) continue;
         if (seen.has(r.colKey)) continue;
         seen.add(r.colKey);
         const col = r.col;
@@ -424,18 +521,49 @@ export function memberResults(rep, x) {
         const N = -(col.NV || 0);           // 압축 +
         const Nu = r.isSlab ? Math.min(0, N) : N;   // 슬래브는 압축 무시 (안전측)
         const coef = r.isSlab && rep.g0cells === 1 && /0\.25/.test(d.opt.vcSingle) ? 0.25 : 1 / 6;
-        const sec = { b: 1000, h: r.h, d: r.d, fck, fy, code };
-        const sh = rcShear(sec, Vu * 1e3, Nu * 1e3, { coef });
-        const phiVc = sh.phiVc / 1e3;
+        const sec = { b: 1000, h: r.hBase, d: r.dBase, fck, fy, code };
+        // 배치된 전단철근 (배근 입력 > 전단 철근): 위치 s 의 간격과 1 m 당 Av
+        let bar = null;
+        const SM = shLay && shLay.members.find(m => m.member === (r.gid === 'middle' ? 'mid' : r.gid));
+        if (SM && SM.legs > 0) {
+            const kS = r.isSlab && fm.skew > 1 ? fm.skew : 1;
+            const sS = groupXToS(shLay.g, SM.member, (col.sV ?? col.s) / kS);
+            const spacing = spacingAt(SM.pos, sS);
+            if (spacing) bar = { dia: SM.cfg.dia, spacing, Av: SM.legs * barArea(SM.cfg.dia) * 1000 / SM.pitch, legs: SM.legs, pitch: SM.pitch };
+        }
+        const sh0 = rcShear(sec, Vu * 1e3, Nu * 1e3, { coef });
+        const sh = bar ? rcShear(sec, Vu * 1e3, Nu * 1e3, { coef, Av: bar.Av, s: bar.spacing, fyt: fy }) : sh0;
+        const phiVc = sh0.phiVc / 1e3, phiVn = sh.phiVn / 1e3;
         const half = Vu > phiVc / 2;
         const needMin = half && minShear(r.isSlab);
-        r.shear = { Vu, Nu, phiVc, ok: Vu <= phiVc, half, needMin, coef, sh, comb: col.combV, d: r.d, h: r.h };
+        // 최소전단철근 Av,min = max(0.0625√fck, 0.35)·b·s/fyt, 최대간격 s ≤ d/2, 600 (Vs > √fck·b·d/3 이면 d/4, 300)
+        const big = sh.Vs > Math.sqrt(fck) * 1000 * r.dBase / 3;
+        const sMax = big ? Math.min(r.dBase / 4, 300) : Math.min(r.dBase / 2, 600);
+        const AvMin = bar ? Math.max(0.0625 * Math.sqrt(fck), 0.35) * 1000 * bar.spacing / fy : null;
+        const gapOpt = r.isSlab ? d.opt.shearGapSlab : d.opt.shearGapWall;
+        const needBar = Vu > phiVc;
+        // 간격검토: 전단철근이 필요한 위치는 '전단철근 최소간격 고려', 최소전단철근만 필요한 위치는 '최소전단철근 고려시 간격검토'
+        const chkGap = bar && ((needBar && gapOpt !== false) || (!needBar && needMin && d.opt.minShearGap !== false));
+        const okS = chkGap ? bar.spacing <= sMax + 1e-6 : true;
+        const okMin = needMin ? (bar ? bar.Av >= AvMin - 1e-6 : false) : true;
+        const okV = Vu <= phiVn;
+        r.shear = {
+            // 판정: φVn ≥ Vu, 간격, 최소전단철근 (배치가 없는 위치는 φVc 만으로 판정하고 '최소전단철근 필요' 로 표시)
+            Vu, Nu, phiVc, phiVn, ok: okV && okS && (!needMin || !bar || okMin),
+            okV, okS, okMin, chkGap, sMax, AvMin, bar, needBar, half, needMin, coef, sh, comb: col.combV, d: r.dBase, h: r.hBase,
+        };
     }
     return out;
 }
 
+/** 검토단면 x 의 단면검토 결과 (한 번만 계산) */
+function resOf(rep, x) {
+    if (!x.memberRes) { try { x.memberRes = memberResults(rep, x); } catch { x.memberRes = []; } }
+    return x.memberRes;
+}
+
 function chMembers(rep, doc, x) {
-    const res = memberResults(rep, x);
+    const res = resOf(rep, x);
     if (!res.length) { doc.note('단면검토 결과 없음: ' + (x.dfError || '해석 결과 없음')); return; }
     const e = rep.d.env;
     x.memberRes = res;
@@ -455,7 +583,7 @@ function chMembers(rep, doc, x) {
     for (const r of res) {
         if (r.member !== cur) { doc.h2(`${r.member}`); cur = r.member; }
         doc.h3(`${r.pos} — ${r.face} 인장 (${r.model}, ${r.comb || '-'})`);
-        doc.eq(`단면 : b = 1000 mm, h = ${f0(r.h)} mm, d = h − dc = ${f0(r.h)} − ${f1(r.cover)} = ${f1(r.d)} mm`);
+        doc.eq(`단면 : b = 1000 mm, h = ${r.hEff > 0.5 ? `${f0(r.hBase)} + 헌치유효 ${f1(r.hEff)} = ` : ''}${f1(r.h)} mm, d = h − dc = ${f1(r.h)} − ${f1(r.cover)} = ${f1(r.d)} mm`);
         doc.eq(`사용철근 : ${r.bars}  →  As = ${f2(r.As)} mm²`);
         doc.eq(`설계단면력 : Mu = ${f3(r.Mu)} kN·m, Pu = ${f3(r.Pu)} kN${r.Ms ? `, Ms = ${f3(r.Ms)} kN·m` : ''}`);
         // 휨
@@ -495,12 +623,39 @@ function chMembers(rep, doc, x) {
         if (!r.shear || seen.has(r.colKey)) continue;
         seen.add(r.colKey);
         const s = r.shear;
-        const minTxt = !s.half ? '불필요' : s.needMin ? '최소전단철근 필요' : '규정 제외';
-        shRows.push([r.member, r.pos, num(r.d, 1), num(s.Nu, 2), num(s.Vu, 2), num(s.phiVc, 2), num(s.Vu > 0 ? s.phiVc / s.Vu : Infinity, 3), minTxt, OK(s.ok)]);
+        const minTxt = !s.half ? '불필요' : s.needMin ? (s.bar ? (s.okMin ? '최소전단철근 만족' : '최소전단철근 부족') : '최소전단철근 필요') : '규정 제외';
+        const barTxt = s.bar ? `${s.bar.dia} ${s.bar.legs}다리 @${f0(s.bar.spacing)} (1 m 당 ${f1(s.bar.Av)} mm²)` : '-';
+        shRows.push([r.member, r.pos, num(s.d, 1), num(s.Nu, 2), num(s.Vu, 2), num(s.phiVc, 2), barTxt, num(s.phiVn, 2), num(s.Vu > 0 ? s.phiVn / s.Vu : Infinity, 3), minTxt, OK(s.ok)]);
     }
     doc.eq(`Vc = ${res.some(r => r.shear && r.shear.coef === 0.25) ? '0.25' : '1/6'}·(1 + Nu/(14·Ag))·√fck·b·d,  φ = ${e.kci === 'KCI2003' ? '0.80' : '0.75'}  (슬래브 축압축력은 무시)`);
-    doc.table([['부재', '위치', 'd (mm)', 'Nu (kN)', 'Vu (kN)', 'φVc (kN)', '안전율', '최소전단철근', '판정']], shRows);
-    doc.note(`최소전단철근 고려 : 벽체 ${rep.d.opt.minShearWall ? '적용' : '미적용'}, 슬래브 ${rep.d.opt.minShearSlab ? '적용' : '미적용'} (Vu > φVc/2 인 경우)`);
+    doc.eq('φVn = φ(Vc + Vs), Vs = Av·fyt·d/s (배근 입력 > 전단 철근의 배치 간격, Av 는 1 m 당)');
+    doc.table([['부재', '위치', 'd (mm)', 'Nu (kN)', 'Vu (kN)', 'φVc (kN)', '전단철근', 'φVn (kN)', '안전율', '최소전단철근', '판정']], shRows);
+    const o = rep.d.opt;
+    doc.note(`최소전단철근 고려 : 벽체 ${o.minShearWall ? '적용' : '미적용'}, 슬래브 ${o.minShearSlab ? '적용' : '미적용'} (Vu > φVc/2 인 경우, Av ≥ max(0.0625√fck, 0.35)·b·s/fyt)`);
+    doc.note(`전단철근 간격검토 (s ≤ d/2, 600 mm · Vs > √fck·b·d/3 이면 d/4, 300 mm) : 전단철근 필요 위치 — 벽체 ${o.shearGapWall !== false ? '적용' : '미적용'}, 슬래브 ${o.shearGapSlab !== false ? '적용' : '미적용'} / 최소전단철근 위치 ${o.minShearGap !== false ? '적용' : '미적용'}`);
+    // 전단철근 설계 (Vu > φVc/2 인 위치)
+    const svRows = [];
+    const seenV = new Set();
+    for (const r of res) {
+        if (!r.shear || seenV.has(r.colKey)) continue;
+        seenV.add(r.colKey);
+        const s = r.shear;
+        if (!s.half) continue;
+        const phi = s.sh.phi || 0.75, Vc = s.sh.Vc / 1e3;
+        const Vs = Math.max(0, s.Vu / phi - Vc);
+        const fyt = +e.fy;
+        const AvsReq = Vs * 1e3 / (fyt * s.d);                  // mm²/mm
+        const AvsMin = Math.max(0.0625 * Math.sqrt(+e.fck), 0.35) * 1000 / fyt;   // 최소 전단철근 (b = 1000)
+        const sMax = s.sMax;
+        const use = s.bar ? `${f1(s.bar.Av / s.bar.spacing * 1000)} (@${f0(s.bar.spacing)})` : '-';
+        const gap = s.chkGap ? (s.okS ? 'O.K' : 'N.G') : '-';
+        svRows.push([r.member, r.pos, num(s.Vu, 2), num(s.phiVc, 2), num(Vs, 2), num(AvsReq * 1000, 1), num(AvsMin * 1000, 1), use, num(sMax, 0), gap, s.needBar ? '전단철근 필요' : '최소철근', OK(s.ok)]);
+    }
+    if (svRows.length) {
+        doc.h2('전단철근 설계');
+        doc.eq('Vs = Vu/φ − Vc, Av/s = Vs / (fyt·d), 최소 Av/s = max(0.0625√fck, 0.35)·b/fyt, s ≤ min(d/2, 600 mm) (단위폭 1 m 당)');
+        doc.table([['부재', '위치', 'Vu (kN)', 'φVc (kN)', 'Vs 필요 (kN)', 'Av/s 필요 (mm²/m)', 'Av/s 최소 (mm²/m)', 'Av/s 사용 (mm²/m)', 's max (mm)', '간격', '구분', '판정']], svRows);
+    }
 }
 
 // ── 7. 부력 및 지지력 ───────────────────────────────────────────────
@@ -555,7 +710,7 @@ function maxSoilReaction(r) {
     for (const cb of r.combos) {
         if (cb.kind !== 'service' || !cb.res || !cb.res.springForces) continue;
         cb.model.springs.forEach((s, i) => {
-            if (s.dir !== 'y' || s.stab) return;
+            if (s.dir !== 'y' || s.stab || s.shear || s.wall) return;
             const v = cb.res.springForces[i] / (s.trib || 1);
             if (v > q) { q = v; name = cb.name; }
         });
@@ -616,24 +771,39 @@ function chFound(rep, doc, x) {
 
 // ── 9. 수평철근 ─────────────────────────────────────────────────────
 
+/** 수평철근 사용량 조회 함수 (member, face|null, s) → mm²/m */
+function horzAtFor(p, c, bi) {
+    const hl = horzLayout(p, c, bi);
+    const face = (m, f) => hl.faces.find(q => q.member === m && q.face === f);
+    return (member, f, s) => {
+        if (f) { const F = face(member, f); return F ? horzAsAt(F, s) : 0; }
+        return hl.faces.filter(q => q.member === member).reduce((a, F) => a + horzAsAt(F, s), 0);
+    };
+}
+
 function chHorz(rep, doc, x) {
     const p = rep.p, c = rep.c, bi = x.bi;
     let rows = [];
     try {
-        const hl = horzLayout(p, c, bi);
-        const face = (m, f) => hl.faces.find(q => q.member === m && q.face === f);
-        const horzAt = (member, f, s) => {
-            if (f) { const F = face(member, f); return F ? horzAsAt(F, s) : 0; }
-            return hl.faces.filter(q => q.member === member).reduce((a, F) => a + horzAsAt(F, s), 0);
+        const horzAt = horzAtFor(p, c, bi);
+        const mres = resOf(rep, x);
+        const mainReq = (pos) => {
+            const gid = pos.member === 'mid' ? 'middle' : pos.member;
+            const cand = mres.filter(r => r.gid === gid && r.fk === pos.face && isFinite(r.AsReq));
+            if (!cand.length) return null;
+            cand.sort((a, b) => Math.abs(a.sR - pos.s) - Math.abs(b.sR - pos.s));
+            return cand[0].AsReq;
         };
-        rows = horzCheck(p, c, bi, horzAt, { dia: getHorzSet(c, bi).dia.outerWall, layout: x.layout || undefined });
+        rows = horzCheck(p, c, bi, horzAt, { dia: getHorzSet(c, bi).dia.outerWall, layout: x.layout || undefined, mainReq });
     } catch (e) { doc.note('수평철근 검토 오류: ' + e.message); return; }
     const fy = +rep.d.env.fy;
+    const o = rep.d.opt || {};
     doc.h2('수축·온도 철근 (배력철근) 검토');
-    doc.eq(`슬래브 : ρ = ${f4(shrinkageRatio(fy))} (fy = ${fy} MPa), 벽체 : ρ = 0.0020 ~ 0.0025 — 필요량 = ρ × 1000 × h (양면 합)`);
-    doc.eq('배력철근 : 주철근량의 20% 이상 (해당 면)');
-    doc.table([['부재', '위치', '① 수축온도 필요 (mm²)', '사용 (mm²)', '판정', '② 배력 필요 (mm²)', '사용 (mm²)', '판정']],
-        rows.map(r => [r.title, r.label, num(r.req1, 1), num(r.use1, 1), OK(r.ok1), num(r.req2, 1), num(r.use2, 1), OK(r.ok2)]));
+    doc.eq(`① 단면적비 : 슬래브 ρ = ${f4(shrinkageRatio(fy))} (fy = ${fy} MPa, 1800 mm²/m 이하 [콘.설 5.7.2]), 벽체 ρ = 0.0020 ~ 0.0025 (0.0015hs 이상) — 필요량 = ρ × 1000 × h (양면 합)`);
+    doc.eq(`② 해당 면 : 주철근(${o.distBase === '필요철근' ? '필요철근량' : '사용철근량'})의 20%, 도.설 4.7.5.7(2) 배력철근비 (선택시, 슬래브 정모멘트부), 300 mm²/m 이상 (설계조건 ▸ 철근비검토 선택 항목)`);
+    doc.eq(`위험단면 위치 : ${o.horzCrit || '연단'}`);
+    doc.table([['부재', '위치', '① 필요 (mm²)', '사용 (mm²)', '판정', '② 필요 (mm²)', '사용 (mm²)', '판정', '② 기준']],
+        rows.map(r => [r.title, r.label, num(r.req1, 1), num(r.use1, 1), OK(r.ok1), num(r.req2, 1), num(r.use2, 1), OK(r.ok2), r.basis2]));
 }
 
 // ── 기둥 및 종방향 거더 ─────────────────────────────────────────────
@@ -686,7 +856,190 @@ function chGirder(rep, doc) {
     }
 }
 
-const BUILDERS = { design: chDesign, section: chSection, loads: chLoads, combos: chCombos, analysis: chAnalysis, members: chMembers, buoy: chBuoy, found: chFound, horz: chHorz, girder: chGirder };
+// ── 해석 및 설계 요약 (앞장) ────────────────────────────────────────
+
+function chSummary(rep, doc, x) {
+    const { p, c } = rep;
+    doc.h2('기초 및 부력');
+    const rows = [];
+    try { const b = buoyancyCheck(p, c, x.k); x.buoy = x.buoy || b; rows.push(['부력', `Fs = ${f3(b.fs)}`, `≥ ${+rep.d.opt.buoyFS > 0 ? rep.d.opt.buoyFS : 1.2}`, OK(b.ok)]); } catch (e) { rows.push(['부력', '-', e.message, '-']); }
+    try { const b = bearingCheck(p, c, x.k); x.bear = x.bear || b; rows.push(['지지력', `Qmax = ${f3(b.qmax)} kN/m²`, `Qa = ${f3(b.qa)} kN/m²`, OK(b.ok)]); } catch (e) { rows.push(['지지력', '-', e.message, '-']); }
+    doc.table([['구분', '발생', '허용', '판정']], rows);
+    const res = resOf(rep, x);
+    if (!res.length) { doc.note('단면검토 결과 없음: ' + (x.dfError || '해석 결과 없음')); return; }
+    doc.h2('휨 · 전단 · 균열');
+    const byMember = new Map();
+    for (const r of res) { if (!byMember.has(r.member)) byMember.set(r.member, []); byMember.get(r.member).push(r); }
+    const sum = [];
+    for (const [m, list] of byMember) {
+        const gm = list.reduce((a, b) => (b.Mu / b.phiMn > a.Mu / a.phiMn ? b : a));
+        const sh = list.filter(r => r.shear).reduce((a, b) => (!a || b.shear.Vu / b.shear.phiVc > a.shear.Vu / a.shear.phiVc ? b : a), null);
+        const crs = list.filter(r => r.cr);
+        const cw = crs.length ? (crs.find(r => !r.cr.ok) || crs[0]) : null;
+        sum.push([m, `${gm.pos} ${gm.face}`, num(gm.Mu, 2), num(gm.phiMn, 2), OK(gm.okM && gm.okRhoMin && gm.okRhoMax),
+            sh ? num(sh.shear.Vu, 2) : '-', sh ? num(sh.shear.phiVc, 2) : '-', sh ? OK(sh.shear.ok, sh.shear.ok ? 'O.K' : (sh.shear.needMin ? '보강' : 'N.G')) : '-',
+            cw ? OK(cw.cr.ok) : '-', gm.bars]);
+    }
+    doc.table([['부재', '휨 지배위치', 'Mu', 'φMn', '휨', 'Vu', 'φVc', '전단', '균열', '사용철근']], sum);
+    try {
+        const hr = horzCheck(p, c, x.bi, horzAtFor(p, c, x.bi), { dia: getHorzSet(c, x.bi).dia.outerWall, layout: x.layout || undefined });
+        const ng = hr.filter(r => !r.ok1 || !r.ok2).length;
+        doc.h2('수평철근');
+        doc.p(ng ? `수평(배력)철근 N.G ${ng} 개소 — 수평철근 검토 장 참조` : '모든 위치 O.K (수평철근 검토 장 참조)');
+    } catch { /* 수평철근 배근 없음 */ }
+    const nNG = res.filter(r => !r.okM || !r.okRhoMin || !r.okRhoMax || (r.shear && !r.shear.ok && !r.shear.needMin) || (r.cr && !r.cr.ok)).length;
+    doc.p(nNG ? `단면검토 N.G ${nNG} 개소` : '단면검토 전 위치 O.K');
+}
+
+// ── 절점부 검토 ─────────────────────────────────────────────────────
+
+/** 허용 인장응력 (설계선택사항 ft) */
+function jointFt(opt, fck) {
+    const k = { '0.08√fck': 0.08, '0.13√fck': 0.13, '0.17√fck': 0.17 }[opt.ft] || 0.08;
+    return { k, ft: k * Math.sqrt(fck), label: opt.ft || '0.08√fck' };
+}
+
+function chJoint(rep, doc, x) {
+    const res = resOf(rep, x);
+    if (!res.length) { doc.note('단면력 없음: ' + (x.dfError || '')); return; }
+    const g = x.g, e = rep.d.env, fck = +e.fck, fy = +e.fy;
+    const fsa = Math.min(0.5 * fy, 180);
+    const ft = jointFt(rep.d.opt, fck);
+    let hr = null;
+    try { hr = getHaunchRebar(rep.c, x.bi, g); } catch { hr = null; }
+    const corners = g.kind === 'U' ? ['BL', 'BR'] : ['TL', 'TR', 'BL', 'BR'];
+    const title = { TL: '좌측상단', TR: '우측상단', BL: '좌측하단', BR: '우측하단' };
+    doc.eq(`fck = ${fck} MPa, fy = ${fy} MPa, fsa = min(0.5fy, 180) = ${f1(fsa)} MPa, 판정 인장응력 ft = ${ft.label} = ${f3(ft.ft)} MPa`);
+    doc.eq('Mo : 절점에 접한 슬래브 끝·벽체 끝의 사용하중 모멘트(외측 인장) 중 큰 값');
+    const sumRows = [];
+    for (const k of corners) {
+        const top = k[0] === 'T', left = k[1] === 'L';
+        const slabId = top ? 'top' : 'bottom', wallId = left ? 'left' : 'right';
+        const slabFace = top ? 'U' : 'L';
+        const pick = (gid, fk, end) => {
+            const list = res.filter(r => r.gid === gid && r.fk === fk);
+            if (!list.length) return null;
+            return list.reduce((a, b) => (end === 'min' ? (b.sR < a.sR ? b : a) : (b.sR > a.sR ? b : a)));
+        };
+        const rs = pick(slabId, slabFace, left ? 'min' : 'max');
+        const rw = pick(wallId, 'O', top ? 'min' : 'max');
+        const Mo = Math.max(rs ? rs.Ms : 0, rw ? rw.Ms : 0);
+        doc.h2(`${title[k]}`);
+        if (!(Mo > 0)) { doc.p('외측 인장 사용 모멘트 없음 — 검토 생략'); sumRows.push([title[k], '-', '-', '-', '-', '-', '-']); continue; }
+        const T1 = top ? g.UT : g.LT, T2 = left ? g.WL : g.WR;
+        // 내공측 헌치 (해당 모서리 련)
+        const cells = g.kind === 'DOUBLE' ? g.cells.filter(cc => cc.floor === (top ? 2 : 1)) : g.cells;
+        const cell = left ? cells[0] : cells[cells.length - 1];
+        const hk = (top ? 'U' : 'L') + (left ? 'L' : 'R');
+        const hc = g.kind === 'DOUBLE' ? {} : (((g.sec && g.sec.haunch) || [])[cell ? cell.index : 0] || {})[hk];
+        const prof = hc && hc.use ? haunchProfileOf(hc) : null;
+        const A = prof ? prof.s : 0, B = prof ? prof.w : 0;
+        let R;
+        doc.eq(`Mo = ${f3(Mo)} kN·m  (${rs && rs.Ms >= (rw ? rw.Ms : 0) ? `${rs.member} ${rs.pos}` : `${rw.member} ${rw.pos}`})`);
+        if (A > 0 && B > 0) {
+            R = (T1 * B + T2 * A + A * B) * Math.SQRT2 / (A + B);
+            doc.eq(`R = (T1×B + T2×A + A×B)·√2 / (A + B) = (${f0(T1)}×${f0(B)} + ${f0(T2)}×${f0(A)} + ${f0(A)}×${f0(B)})·√2 / (${f0(A)} + ${f0(B)}) = ${f3(R)} mm`);
+        } else {
+            R = Math.hypot(T1, T2);
+            doc.eq(`R = √(T1² + T2²) = √(${f0(T1)}² + ${f0(T2)}²) = ${f3(R)} mm`);
+        }
+        // 절점부 보강철근으로 볼 수 있는 철근 (헌치철근) — 주철근 간격으로 배치된다고 본다
+        const perM = rs && rs.As > 0 && rs.bars ? perMeterOf(x, slabId, slabFace, rs.sR) : 4;
+        let Asb = 0, asbTxt = '헌치철근 없음';
+        const hcol = hr && hr.haunch && hr.haunch[slabId] && hr.haunch[slabId][left ? 'L' : 'R'];
+        if (prof && hcol && hcol.c1) { Asb = barArea(hcol.c1) * perM; asbTxt = `헌치철근 ${hcol.c1} × ${f2(perM)} EA/m`; }
+        doc.eq(`절점부 보강철근으로 볼 수 있는 철근 : ${asbTxt} → Asb = ${f1(Asb)} mm²`);
+        const Ft = 5 * Mo * 1e6 / (R * R * 1000);
+        const need = Ft > ft.ft;
+        doc.eq(`Ftmax = 5·Mo / (R²·W) = 5 × ${f3(Mo)}×10⁶ / (${f3(R)}² × 1000) = ${f3(Ft)} MPa ${need ? '>' : '≤'} ${ft.label} (= ${f3(ft.ft)})`);
+        if (!need) { doc.p('∴ 절점부 보강철근 불필요'); sumRows.push([title[k], num(Mo, 2), num(R, 1), num(Ft, 3), num(ft.ft, 3), '-', OK(true)]); continue; }
+        const AsReq = 2 * Mo * 1e6 / (R * fsa);
+        const req = Math.max(0, AsReq - Asb);
+        doc.eq(`As = 2·Mo / (R·fsa) = 2 × ${f3(Mo)}×10⁶ / (${f3(R)} × ${f1(fsa)}) = ${f1(AsReq)} mm²,  Req'd As = As − Asb = ${f1(req)} mm²`);
+        // 사용 보강철근 = 단절점부철근 (1~3단)
+        let used = 0;
+        const parts = [];
+        if (hr && hr.corner) (hr.corner.layers || []).forEach((ly) => {
+            if (!ly || !ly.use) return;
+            const dia = (ly.d || {})[`${k}1`];
+            if (!dia) return;
+            used += barArea(dia) * perM;
+            parts.push(`${dia} × ${f2(perM)}`);
+        });
+        const ok = used >= req - 1e-6;
+        doc.lines([`사용 보강철근 (단절점부철근) : ${parts.join(' + ') || '없음'} → As = ${f1(used)} mm² ${ok ? '≥' : '<'} Req'd As (= ${f1(req)} mm²) -------> ${ok ? 'O.K' : 'N.G'}`]);
+        sumRows.push([title[k], num(Mo, 2), num(R, 1), num(Ft, 3), num(ft.ft, 3), num(req, 1), OK(ok)]);
+    }
+    doc.h2('절점부 검토 요약');
+    doc.table([['위치', 'Mo (kN·m)', 'R (mm)', 'Ftmax (MPa)', 'ft (MPa)', "Req'd As (mm²)", '판정']], sumRows);
+}
+
+function haunchProfileOf(hc) {
+    const t = hc.type || '삼각형';
+    const v = (k) => (isFinite(+hc[k]) ? +hc[k] : 0);
+    let s = v('S1') + v('S2') + v('S3'), w = v('W1') + v('W2') + v('W3');
+    if (t === '삼각형') { s = v('S2'); w = v('W2'); }
+    if (t === '사각형') { s = v('S1') + v('S3'); w = v('W1') + v('W3'); }
+    return { s, w };
+}
+
+function perMeterOf(x, member, face, sR) {
+    try {
+        const st = steelAt(x.layout, member, face, sR);
+        // 헌치·단절점부 철근은 주철근 1 Cycle 간격으로 배치 (ACulvert: H16@250 - 4EA)
+        const n = st.bars && st.bars[0] ? st.bars[0].perMeter : 0;
+        return n > 0 ? n : 4;
+    } catch { return 4; }
+}
+
+// ── 접속슬래브 ──────────────────────────────────────────────────────
+
+function chApproach(rep, doc) {
+    const list = (rep.c.approach && rep.c.approach.list) || [];
+    list.forEach((a, i) => {
+        doc.h2(`${a.name || `접속슬래브 ${i + 1}`}`);
+        let r;
+        try { r = approachCheck(rep.p, rep.c, i); } catch (e) { doc.note('접속슬래브 검토 오류: ' + e.message); return; }
+        if (!r) { doc.note('배근 입력 없음'); return; }
+        doc.h3('지간 및 하중 산정');
+        doc.eq(`접속판 길이(교축방향)의 70% 를 지간으로 하는 단순보 : Lp = 0.7 × ${f3(r.Ltot)} / sin θ (= ${f4(r.ang)}) = ${f3(r.L)} m`);
+        doc.eq(`두께 t = ${f0(r.t)} mm, d = ${f1(r.d)} mm, 노면 ~ 접속판 상면 깊이 D = ${f3(r.D)} m`);
+        doc.eq(`W1 = ${r.pave.label} ${f3(r.pave.q)}${r.fillT > 0 ? ` + ${f3(r.gFill)} × ${f3(r.fillT)}` : ''} = ${f3(r.W1)} kN/m² (포장·흙), W2 = γc × t = ${f3(r.W2)} kN/m² (자중), Wd = ${f3(r.wD)} kN/m²`);
+        doc.eq(`Md = Wd·Lp²/8 = ${f3(r.MD)} kN·m/m`);
+        doc.eq(`활하중 (후륜 2개) : i = 15/(40+Lp) ≤ 0.3 → ${f3(r.imp)}, Le = 0.2 + 2D = ${f3(r.Le)} m`);
+        doc.eq(`Ps = 2 × ${f1(r.P)} × (1+i) / [3 × Le] = ${f3(r.Ps)} kN/m²`);
+        doc.eq(`Ml = Ps·c·(2Lp − c)/8 (c = min(Le, Lp) = ${f3(Math.min(r.Le, r.L))} m, 지간 중앙 재하) = ${f3(r.ML)} kN·m/m`);
+        doc.eq(`전단 하중산정위치 : ${r.shPos} (x = ${f3(r.xV)} m) → Vd = Wd·(Lp/2 − x) = ${f3(r.VD)} kN/m, Vl = Ps·c'·(Lp − x − c'/2)/Lp = ${f3(r.VL)} kN/m`);
+        doc.eq(`Mu = 1.3Md + 2.15Ml = ${f3(r.Mu)} kN·m/m, Vu = 1.3Vd + 2.15Vl = ${f3(r.Vu)} kN/m, Ms = Md + Ml = ${f3(r.Ms)} kN·m/m`);
+        const sh = r.shear;
+        doc.h3('단면 검토');
+        doc.eq(`전단 : φVc = ${f2(sh.phiVc)} kN, 전단철근 Av = ${f1(sh.Av)} mm²/m @${f0(sh.s)} → φVn = ${f2(sh.phiVn)} kN`);
+        if (sh.needMin) doc.eq(`최소전단철근 (Vu > φVc/2) : Av,min = max(0.0625√fck, 0.35)·b·s/fyt = ${f1(sh.AvMin)} mm² → ${sh.okMin ? 'O.K' : 'N.G'}`);
+        if (sh.chkGap) doc.eq(`전단철근 간격 s = ${f0(sh.s)} mm ${sh.okS ? '≤' : '>'} s,max = ${f0(sh.sMax)} mm → ${sh.okS ? 'O.K' : 'N.G'}`);
+        doc.table([['검토', '발생', '저항', '판정']], [
+            ['휨', num(r.Mu, 2), num(r.flex.phiMn, 2), OK(r.flex.ok)],
+            ['철근비', f5(r.flex.rho), `${f5(r.flex.rhoMin)} ~ ${f5(r.flex.rhoMax)}`, OK(r.flex.okRho)],
+            ['전단', num(r.Vu, 2), num(r.shear.phiVn, 2), OK(r.shear.ok)],
+            r.crack && r.crack.method === '간격'
+                ? ['균열 (철근간격)', `s = ${f0(r.crack.s)} mm`, `${f1(r.crack.sAllow)} mm`, OK(r.crack.ok)]
+                : ['균열', r.crack ? `${f3(r.crack.w)} mm` : '-', r.crack ? `${f3(r.crack.wa)} mm` : '-', r.crack ? OK(r.crack.ok) : '-'],
+            ['받침 지압', `${f3(r.bearing.fb)} MPa`, `${f3(r.bearing.fbAllow)} MPa`, OK(r.bearing.ok)],
+        ]);
+        // 받침부 (브래킷) 설계
+        let bk = null;
+        try { bk = bracketCheck(rep.p, rep.c, i); } catch (e) { doc.note('브래킷 설계 오류: ' + e.message); }
+        if (bk) {
+            doc.h3(`받침부 (브래킷) 설계 — ${bk.side === 'L' ? '좌측' : '우측'} 브래킷`);
+            for (const l of bk.lines) doc.eq(l);
+            doc.table([['검토', '판정']], [
+                ['a/d ≤ 1 (브래킷)', OK(bk.ok.ad)], ['외단깊이 ≥ 0.5d', OK(bk.ok.outer)], ['φVn,max ≥ Vu', OK(bk.ok.Vn)],
+                ['주인장철근 As', OK(bk.ok.As)], ['폐합스터럽 Ah', OK(bk.ok.Ah)],
+            ]);
+        }
+    });
+}
+
+const BUILDERS = { summary: chSummary, joint: chJoint, approach: chApproach, design: chDesign, section: chSection, loads: chLoads, combos: chCombos, analysis: chAnalysis, members: chMembers, buoy: chBuoy, found: chFound, horz: chHorz, girder: chGirder };
 
 // ── 메인 ─────────────────────────────────────────────────────────────
 
@@ -695,7 +1048,7 @@ export function buildReport(p, c, opts = {}) {
     const ch = getChecks(p, c);
     const checks = (o.checks && o.checks.length ? o.checks : [0]).filter(k => k >= 0 && k < ch.rows.length);
     if (!checks.length) checks.push(0);
-    const sel = (o.chapters && o.chapters.length ? CHAPTERS.filter(x => o.chapters.includes(x.id)) : CHAPTERS).filter(x => x.id !== 'girder' || hasColumns(c));
+    const sel = (o.chapters && o.chapters.length ? CHAPTERS.filter(x => o.chapters.includes(x.id)) : CHAPTERS).filter(x => (x.id !== 'girder' || hasColumns(c)) && (x.id !== 'approach' || hasApproach(c)));
     const rep = { p, c, d: getDesign(p), opts: o, figures: [], cache: new Map(), g0cells: 0 };
     try { rep.g0cells = sectionGeom(c, 0).cells.length; } catch { rep.g0cells = 0; }
     const chapters = [];
@@ -709,7 +1062,7 @@ export function buildReport(p, c, opts = {}) {
             if (checks.length > 1) doc.blocks.push({ t: 'h2', text: `[${x.name}]` });
             run(() => BUILDERS[meta.id](rep, doc, x));
         }
-        chap.blocks = doc.blocks;
+        chap.blocks = hBlocks(doc.blocks, fyOfCat(p, meta.id === 'approach' ? '접속슬래브' : ''));
         chapters.push(chap);
     });
     const info = p.info || {};
@@ -723,6 +1076,18 @@ export function buildReport(p, c, opts = {}) {
     };
     report.html = reportHtml(report, o);
     return report;
+}
+
+/** 철근 직경 출력 표기 (fy ≥ 400 → H16 …): 문장·표 칸·그림 글자 */
+export function hBlocks(blocks, fy) {
+    if (!(fy >= 400)) return blocks;
+    const cell = (v) => (typeof v === 'string' ? hText(v, fy) : v && typeof v === 'object' && typeof v.v === 'string' ? { ...v, v: hText(v.v, fy) } : v);
+    for (const b of blocks) {
+        if (typeof b.text === 'string') b.text = hText(b.text, fy);
+        if (b.t === 'table') { b.head = (b.head || []).map(r => r.map(cell)); b.rows = (b.rows || []).map(r => (Array.isArray(r) ? r.map(cell) : r)); }
+        if (b.t === 'fig' && b.drawing && Array.isArray(b.drawing.entities)) for (const e of b.drawing.entities) if (e.type === 'text' && e.layer !== 'MARK') e.str = hText(e.str, fy);
+    }
+    return blocks;
 }
 
 function summarize(rep, checks) {

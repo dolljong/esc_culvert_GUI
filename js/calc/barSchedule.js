@@ -27,7 +27,7 @@ import {
     getSettings, getRebarCommon, mainBarLayout, mainMembers, zonesOf, cyclesOf, barInfo, normDia, lapLength, roundBarLen,
     DIAS, diaNum, coverOf, barD,
 } from './rebar.js';
-import { horzLayout } from './rebarHorz.js';
+import { horzLayout, horzMarks } from './rebarHorz.js';
 import { haunchBarLayout, cornerBarLayout } from './rebarHaunch.js';
 import { planCounts, blockFrame, zoneSin, longBarLength, planCover } from './rebarPlan.js';
 import { shearLayout } from './shearBars.js';
@@ -77,6 +77,32 @@ function lapFor(p, st, L, dia) {
 }
 
 /** 내부 행 작성기: 같은 cat+desc+mark 는 개수를 합친다 */
+/**
+ * 길이 목록(내림차순 [{ dia, L, n }]) → 변화철근 묶음 [{ dia, max, min, n }].
+ * 재료표 길이는 (최대+최소)/2 로 계산되므로, 묶음의 평균 길이가 그 값과 0.5 % 안에서 같고
+ * 길이가 3가지 이상 고르게 이어질 때만 한 묶음으로 한다 (그 외는 길이마다 한 행).
+ */
+function lengthRuns(list) {
+    const out = [];
+    let i = 0;
+    while (i < list.length) {
+        let best = i;
+        for (let j = i + 2; j < list.length; j++) {
+            const seg = list.slice(i, j + 1);
+            const n = seg.reduce((a, x) => a + x.n, 0);
+            const mean = seg.reduce((a, x) => a + x.L * x.n, 0) / n;
+            const mid = (seg[0].L + seg[seg.length - 1].L) / 2;
+            const step = (seg[0].L - seg[seg.length - 1].L) / (seg.length - 1);
+            const even = seg.every((x, k) => k === 0 || seg[k - 1].L - x.L <= step * 3 + 1);
+            if (Math.abs(mean - mid) <= mean * 0.005 && even) best = j;
+        }
+        const seg = list.slice(i, best + 1);
+        out.push({ dia: seg[0].dia, max: seg[0].L, min: seg[seg.length - 1].L, n: seg.reduce((a, x) => a + x.n, 0) });
+        i = best + 1;
+    }
+    return out;
+}
+
 function rowBuilder(p, c, bi) {
     const st = getSettings(c, bi);
     const ws = getWaste(c);
@@ -153,15 +179,30 @@ function bodyRows(p, c, bi, B) {
     const cov = planCover(st);
     const hl = horzLayout(p, c, bi);
     const hPre = cm.marks.horz || 'D';
+    // 기호: 도면과 같은 묶음 (horzMarks). 한 기호 안에서 길이가 여럿이면 -1, -2 … (같은 직경·길이는 합산)
+    const hm = horzMarks(hl);
+    const byGroup = new Map();
     for (const F of hl.faces) {
-        const mem = memOf(F.member);
-        const fc = mem.faces.find(f => f.key === F.face) || { title: F.face };
-        const groups = new Map();
+        const gr = hm.group(F);
+        if (!byGroup.has(gr.key)) byGroup.set(gr.key, { gr, items: new Map() });
+        const bucket = byGroup.get(gr.key).items;
         for (const d of F.dots) {
             const L = Math.round(longBarLength(fr, fr.vOfX(d.pt[0]), cov) / 10) * 10;
-            groups.set(L, (groups.get(L) || 0) + 1);
+            const k = `${normDia(F.dia)}|${L}`;
+            if (!bucket.has(k)) bucket.set(k, { dia: F.dia, L, n: 0 });
+            bucket.get(k).n++;
         }
-        for (const [L, n] of groups) B.add({ cat: '암거본체', desc: `${mem.title} ${fc.title} 수평철근`, prefix: hPre, dia: F.dia, shape: 1, dims: { A: L }, count: n, main: false });
+    }
+    for (const { gr, items } of byGroup.values()) {
+        // 직경별로, 길이가 연속해서 변하는 구간은 변화철근 한 행 (A = 최대, a = 최소) 으로 묶는다
+        const runs = [];
+        const byDia = new Map();
+        for (const it of items.values()) { const k = normDia(it.dia); if (!byDia.has(k)) byDia.set(k, []); byDia.get(k).push(it); }
+        for (const list of byDia.values()) runs.push(...lengthRuns(list.sort((a, b) => b.L - a.L)));
+        runs.forEach((r, j) => B.add({
+            cat: '암거본체', desc: `${gr.title} 수평철근${r.max !== r.min ? ' (변화)' : ''}`, mark: runs.length > 1 ? `${hPre}${gr.no}-${j + 1}` : `${hPre}${gr.no}`,
+            dia: r.dia, shape: 1, dims: { A: r.max }, ...(r.max !== r.min ? { vars: { a: r.min } } : {}), count: r.n, main: false,
+        }));
     }
     // 전단철근
     const sl = shearLayout(p, c, bi);

@@ -33,6 +33,45 @@ export function haunchProfile(hc) {
     return pts;
 }
 
+/** 헌치 윤곽의 u (벽면에서 거리) 위치 높이 v */
+function profileHeight(prof, u) {
+    if (prof.length < 2 || u < 0) return 0;
+    for (let i = 0; i < prof.length - 1; i++) {
+        const [u0, v0] = prof[i], [u1, v1] = prof[i + 1];
+        if (u >= Math.min(u0, u1) - 1e-9 && u <= Math.max(u0, u1) + 1e-9) {
+            if (Math.abs(u1 - u0) < 1e-9) return Math.max(v0, v1);
+            return v0 + (v1 - v0) * (u - u0) / (u1 - u0);
+        }
+    }
+    return 0;
+}
+
+/**
+ * 슬래브 x 위치(mm, 좌측벽 외면 기준)의 헌치 유효높이 (설계선택사항 ▸ 헌치유효부분 고려).
+ * 헌치 끝(toe)에서 1:3 경사선 안쪽만 유효: veff = min(v(u), (S − u)/3). Box/U 만 (복층은 0).
+ * slab: 'top' | 'bottom'
+ */
+export function slabHaunchEff(g, slab, x) {
+    if (!g || g.kind === 'DOUBLE') return 0;
+    const hsArr = (g.sec && g.sec.haunch) || [];
+    let best = 0;
+    g.cells.forEach((cell, i) => {
+        if (x < cell.x0 - 1e-6 || x > cell.x1 + 1e-6) return;
+        const hc = hsArr[i] || {};
+        const keys = slab === 'top' ? ['UL', 'UR'] : ['LL', 'LR'];
+        keys.forEach((k, j) => {
+            const prof = haunchProfile(hc[k]);
+            if (prof.length < 2) return;
+            const S = prof[prof.length - 1][0];
+            const u = j === 0 ? x - cell.x0 : cell.x1 - x;
+            if (u < -1e-6 || u > S) return;
+            const v = Math.min(profileHeight(prof, Math.max(0, u)), (S - Math.max(0, u)) / 3);
+            if (v > best) best = v;
+        });
+    });
+    return best;
+}
+
 /** 헌치 크기 (가로 합, 세로 합) */
 export function haunchSize(hc) {
     const p = haunchProfile(hc);
@@ -307,4 +346,34 @@ export function frameAxes(g) {
     }
     if (g.kind === 'DOUBLE') out.yMid = g.LT + g.MH + g.MT / 2;
     return out;
+}
+
+/**
+ * 사각암거 경사지간 (설계선택사항 '사각암거시 경사지간의 고려'): 단면 입력의 수평 치수에 k = 1/sinθ 를 곱한 사본.
+ * 해석 모델(지간 방향 길이)만 경사지간으로 늘리고 두께(연직)·높이는 그대로 둔다.
+ */
+export function skewSection(sec, k) {
+    if (!sec || !(k > 1 + 1e-9)) return sec;
+    const out = JSON.parse(JSON.stringify(sec));
+    const sc = (o, keys) => { if (o) for (const key of keys) if (o[key] != null && o[key] !== '' && isFinite(+o[key])) o[key] = +o[key] * k; };
+    if (Array.isArray(out.B)) out.B = out.B.map(v => (v != null && v !== '' && isFinite(+v) ? +v * k : v));
+    sc(out, ['WL', 'WR', 'WT', 'WB']);
+    for (const w of out.walls || []) sc(w, ['C']);
+    for (const part of [out.lower, out.upper]) if (part) { sc(part, ['WL', 'WR']); for (const w of part.walls || []) sc(w, ['C']); }
+    const hs = (hc) => sc(hc, ['S1', 'S2', 'S3']);
+    for (const cell of out.haunch || []) if (cell) for (const key of Object.keys(cell)) hs(cell[key]);
+    if (out.median) sc(out.median, ['Gw']);
+    if (out.antiFloat) sc(out.antiFloat, ['brW']);
+    if (out.lean) sc(out.lean, ['w']);
+    return out;
+}
+
+/** 경사지간 계수 { k, ang, txt } (고려안함 또는 직각이면 k = 1) */
+export function skewFactor(c, bi, mode) {
+    if (!mode || mode === '고려안함') return { k: 1, ang: 90 };
+    const j = (c && c.joints) || [];
+    const jt = /종점/.test(mode) ? j[bi + 1] : j[bi];
+    const ang = jt && +jt.angle > 0 ? +jt.angle : 90;
+    const sn = Math.abs(Math.sin(ang * Math.PI / 180));
+    return { k: sn > 0.2 && Math.abs(ang - 90) > 1e-6 ? 1 / sn : 1, ang };
 }

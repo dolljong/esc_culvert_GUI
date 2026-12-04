@@ -30,15 +30,15 @@ import { drawCulvertPlan, drawCenterLine, drawProfile } from '../draw/planDraw.j
 import { drawBars, drawBarMarks, drawSpliceTicks, drawDots, drawForceDiagram, drawHaunchBars, BAR_COLOR, OTHER_COLOR } from '../draw/rebarDraw.js';
 import { groupShapes, drawBarShapeGroup } from '../draw/barShapes.js';
 import { drawWingsPlan, drawWallPlan, drawIntegralElevation, drawIntegralSection, drawWallSection, drawWallElevation } from '../draw/wingDraw.js';
-import { mainBarLayout, getSettings, cyclesOf, getRebarCommon, materials, normDia, DIAS, barD } from './rebar.js';
-import { horzLayout } from './rebarHorz.js';
+import { mainBarLayout, getSettings, cyclesOf, getRebarCommon, materials, normDia, DIAS, barD, hText, fyOfCat } from './rebar.js';
+import { horzLayout, horzMarks } from './rebarHorz.js';
 import { shearLayout } from './shearBars.js';
 import { scheduleRows } from './barSchedule.js';
 import { columnWalls, getBeamCol, columnBars, girderBars, girderMembers } from './beamCol.js';
 import { installedWings, wingBlock, wingPlan, integralElevation, wallSection, defaultWallRow, WING_NAMES } from './wingGeom.js';
 import { getWingRebar, wingCoverOf, zonePositions, wingBars, haunchBarLine, bodyWallPlan, horzBarPlan, wingPlanView } from './wingRebar.js';
 import { getApproach, approachPlan, approachSection } from './approachGeom.js';
-import { hasApproach, getApproachRebar, approachDims } from './approachRebar.js';
+import { hasApproach, getApproachRebar, approachDims, bracketBars } from './approachRebar.js';
 import { getParapet, parapetSide, parapetApplicable } from './parapetGeom.js';
 import { loadFrame, memberForces } from './rebarForces.js';
 
@@ -670,6 +670,15 @@ function planRebarView(p, c, bi, which, Ss) {
     return view(d, s, `평면 배근도 (${nm})`, { dropText: drop });
 }
 
+function wallRebarView(p, c, bi, member, Ss) {
+    if (!SCR.plan || !SCR.plan.wallDrawing) return null;
+    const s = Ss.scales.plan || Ss.scales.base;
+    const d = SCR.plan.wallDrawing(p, c, bi, member);
+    if (!d) return null;
+    const t = d.entities.filter(e => e.type === 'text' && / - 1단$/.test(e.str)).map(e => e.str);
+    return view(d, s, t[0] || '벽체 배근도', { dropText: t });
+}
+
 function horzView(p, c, bi, Ss) {
     const s = Ss.scales.horz || Ss.scales.base;
     const d = vd(s);
@@ -684,7 +693,7 @@ function horzView(p, c, bi, Ss) {
         drawDots(d, F.dots.map(x => ({ pt: x.pt, color: x.extra ? COLOR.YELLOW : BAR_COLOR })), Math.max(12, th * 0.12));
         const pick = F.dots.filter(x => !x.extra);
         if (!pick.length) continue;
-        no++;
+        no = horzMarks(hl).no(F);
         const a = pick[Math.floor(pick.length / 2)].pt;
         const out = [-F.inward[0], -F.inward[1]];
         const q = [a[0] + out[0] * th * 3, a[1] + out[1] * th * 3];
@@ -1356,7 +1365,64 @@ function wingScheduleRows(p, c, key, blockRows) {
 }
 
 /** 브래킷 / 다우웰바 상세 (구조물 외면 부근만) */
-function approachBracketView(c, a, s, withDowel = true) {
+/** 접속슬래브 단면 A-A (구조물 길이방향 = 폭 Wa 방향 단면, ACulvert '측면도'): 주철근 점, 수평철근 선 */
+function approachSecARebarView(p, c, i, s) {
+    const D = approachDims(p, c, i);
+    const r = getApproachRebar(c, i);
+    const W = D.Wa, t = Math.max(D.H1, D.H2);
+    const d = vd(s);
+    const th = d.textHeight;
+    const cv = r.cover;
+    d.pline([[0, 0], [W, 0], [W, t], [0, t]], { color: COLOR.CYAN, layer: 'CONC', closed: true });
+    const dT = barD(r.main.top.dia), dB = barD(r.main.bottom.dia);
+    const hT = barD(r.horz.top.dia), hB = barD(r.horz.bottom.dia);
+    // 수평철근 (폭 방향 선) — 주철근 안쪽
+    const yHT = t - cv.top - dT - hT / 2, yHB = cv.bottom + dB + hB / 2;
+    d.line(cv.side, yHT, W - cv.side, yHT, { color: BAR_COLOR, layer: 'REBAR' });
+    d.line(cv.side, yHB, W - cv.side, yHB, { color: BAR_COLOR, layer: 'REBAR' });
+    // 주철근 (점)
+    const rr = Math.max(12, th * 0.1);
+    const mt = n0(r.main.top.ctc) || 250, mb = n0(r.main.bottom.ctc) || 125;
+    for (let x = cv.side; x <= W - cv.side + 1e-6; x += mt) d.circle(x, t - cv.top - dT / 2, rr, { color: BAR_COLOR, fill: BAR_COLOR, layer: 'REBAR' });
+    for (let x = cv.side; x <= W - cv.side + 1e-6; x += mb) d.circle(x, cv.bottom + dB / 2, rr, { color: BAR_COLOR, fill: BAR_COLOR, layer: 'REBAR' });
+    const nT = Math.floor((W - 2 * cv.side) / mt), nB = Math.floor((W - 2 * cv.side) / mb);
+    d.leader([[cv.side + mt * 0.5, t - cv.top], [cv.side + mt * 0.5 + th * 2, t + th * 2]], `주철근(상면) ${r.main.top.dia} @${mt}`, { color: COLOR.GREEN, h: th * 0.6 });
+    d.leader([[W - cv.side - mb * 0.5, cv.bottom], [W - cv.side - mb * 0.5 - th * 2, -th * 2]], `주철근(하면) ${r.main.bottom.dia} @${mb}`, { color: COLOR.GREEN, h: th * 0.6 });
+    d.dimH(0, cv.side, t, t + th * 4.2, String(cv.side), { h: th * 0.55 });
+    d.dimH(cv.side, cv.side + nT * mt, t, t + th * 4.2, `${nT}@${mt}=${nT * mt}`, { h: th * 0.55 });
+    d.dimH(0, W, t, t + th * 6, undefined, { h: th * 0.7 });
+    d.dimH(cv.side, cv.side + nB * mb, 0, -th * 4.2, `${nB}@${mb}=${nB * mb}`, { h: th * 0.55 });
+    d.dimV(0, t, W, W + th * 2, undefined, { h: th * 0.6 });
+    return view(d, s, '단면 A-A');
+}
+
+/** 다웰바 상세 (접속슬래브 ↔ 브래킷): 길이, 직경, 간격, 한쪽 절반 스티로폼(슬리브) — ACulvert '다웰바 상세도' */
+function dowelDetailView(a, s) {
+    const dw = a.dowel || {};
+    const L = n0(dw.len) || 1000, dia = dw.dia || 'D25', ctc = n0(dw.ctc) || 400;
+    const dd = barD(dia) || 25;
+    const d = vd(s);
+    const th = d.textHeight;
+    const H = Math.max(200, dd * 8);
+    // 이음부 (줄눈) 와 양쪽 콘크리트
+    const gap = 20;
+    d.pline([[-L / 2 - 150, -H / 2], [-gap / 2, -H / 2], [-gap / 2, H / 2], [-L / 2 - 150, H / 2]], { color: COLOR.CYAN, layer: 'CONC' });
+    d.pline([[L / 2 + 150, -H / 2], [gap / 2, -H / 2], [gap / 2, H / 2], [L / 2 + 150, H / 2]], { color: COLOR.CYAN, layer: 'CONC' });
+    d.pline([[-gap / 2, -H / 2], [gap / 2, -H / 2], [gap / 2, H / 2], [-gap / 2, H / 2]], { color: COLOR.YELLOW, layer: 'CONC', closed: true });
+    // 다웰바
+    d.pline([[-L / 2, -dd / 2], [L / 2, -dd / 2], [L / 2, dd / 2], [-L / 2, dd / 2]], { color: COLOR.MAGENTA, layer: 'REBAR', closed: true });
+    // 신축측 절반: 스티로폼(슬리브) — 해치 대신 바깥 사각형
+    const sl = dd * 1.6;
+    d.pline([[gap / 2, -sl / 2], [L / 2 + 20, -sl / 2], [L / 2 + 20, sl / 2], [gap / 2, sl / 2]], { color: COLOR.GREEN, layer: 'MARK', closed: true, dash: 'hidden' });
+    d.leader([[L / 4, sl / 2], [L / 4 + th * 2, H / 2 + th * 2]], '스티로폼 (또는 슬리브)', { color: COLOR.GREEN, h: th * 0.4 });
+    d.leader([[-L / 4, dd / 2], [-L / 4 - th * 2, H / 2 + th * 2]], `다웰바 ${dia} CTC ${ctc}`, { color: COLOR.GREEN, h: th * 0.4 });
+    d.dimH(-L / 2, 0, -H / 2, -H / 2 - th * 2.4, undefined, { h: th * 0.55 });
+    d.dimH(0, L / 2, -H / 2, -H / 2 - th * 2.4, undefined, { h: th * 0.55 });
+    d.dimH(-L / 2, L / 2, -H / 2, -H / 2 - th * 4.2, `L = ${L}`, { h: th * 0.6 });
+    return view(d, s, '다웰바 상세도');
+}
+
+function approachBracketView(c, a, s, withDowel = true, ctx = null) {
     const g = sectionGeom(c, 0);
     const sec = approachSection(c, a, g);
     const b = a.bracket || {};
@@ -1366,8 +1432,16 @@ function approachBracketView(c, a, s, withDowel = true) {
     const L = Math.min(sec.x1, sec.x0 + 1500);
     const yTop = (x) => sec.topAt(x), yBot = (x) => sec.topAt(x) - sec.thick(x);
     d.pline(sec.bracket, { ...cy, closed: true });
-    d.line(0, sec.yBr - n0(b.bH2) - n0(b.bH3) - 600, 0, g.Htot, cy);
-    d.line(0, g.Htot, -600, g.Htot, cy);
+    let bb0 = null;
+    if (ctx) { try { bb0 = bracketBars(ctx.p, c, ctx.i); } catch (e) { bb0 = null; } }
+    const tw = /우/.test(a.side || '') ? n0(g.WR) : n0(g.WL);
+    const yLow = Math.min(sec.yBr - n0(b.bH2) - n0(b.bH3) - 600, bb0 && bb0.main ? bb0.main.pts[bb0.main.pts.length - 1][1] - 300 : Infinity);
+    d.line(0, yLow, 0, g.Htot, cy);
+    if (bb0 && tw > 0) {
+        d.line(-tw, yLow, -tw, g.Htot, cy);
+        d.line(0, g.Htot, -tw, g.Htot, cy);
+        d.pline([[0, yLow], [-tw * 0.45, yLow], [-tw * 0.5, yLow + th * 0.4], [-tw * 0.5, yLow - th * 0.4], [-tw * 0.55, yLow], [-tw, yLow]], cy);
+    } else d.line(0, g.Htot, -600, g.Htot, cy);
     d.pline([[L, yBot(L)], [sec.x0, yBot(sec.x0)], [sec.x0, yTop(sec.x0)], [L, yTop(L)]], cy);
     const ym = (yTop(L) + yBot(L)) / 2;
     d.pline([[L, yBot(L) - th * 0.3], [L, ym - th * 0.3], [L + th * 0.4, ym], [L - th * 0.4, ym + th * 0.2], [L, ym + th * 0.5], [L, yTop(L) + th * 0.3]], cy);
@@ -1377,6 +1451,30 @@ function approachBracketView(c, a, s, withDowel = true) {
         const dl = Math.min(n0(dw.len) || 1000, 1400);
         d.line(sec.x0 - Math.min(dl / 2, sec.x0 + n0(b.bW)), yD, sec.x0 + dl / 2, yD, { color: COLOR.MAGENTA, layer: 'REBAR', width: 2 });
         d.leader([[sec.x0 + dl * 0.3, yD], [sec.x0 + dl * 0.3 + th * 2, yTop(sec.x0) + th * 2.5]], `다웰바 ${dw.dia || ''} CTC ${dw.ctc || ''}`, { color: COLOR.GREEN });
+    }
+    // 브래킷 철근 (BR: 주철근·폐합스터럽·수평철근), 기호는 재료표 행과 같게
+    if (ctx) {
+        const bb = bb0;
+        if (bb) {
+            const markOf = (re) => { const r = (ctx.rows || []).find(x => re.test(x.desc || '')); return r ? r.mark : ''; };
+            const rb = { color: BAR_COLOR, layer: 'REBAR' };
+            const hT = th * 0.55;
+            if (bb.main) {
+                d.pline(bb.main.pts, rb);
+                const q = bb.main.pts[1];
+                d.leader([[q[0] - th * 0.5, q[1]], [q[0] + th * 2.5, sec.yBr + th * 3.2]], `${markOf(/브래킷 주철근/)} ${bb.main.dia} C.T.C ${Math.round(bb.main.ctc)}`.trim(), { color: COLOR.GREEN, h: hT });
+            }
+            bb.stirrups.forEach((sp, k) => {
+                d.line(sp.x0, sp.y, sp.x1, sp.y, { ...rb, color: COLOR.RED });
+                if (k === bb.stirrups.length - 1) d.leader([[sp.x0 + 40, sp.y], [sp.x0 - th * 3, sp.y - th * 2.5]], `${markOf(/브래킷 폐합스터럽/)} ${sp.dia} (${bb.stirrups.length}단)`.trim(), { color: COLOR.GREEN, h: hT });
+            });
+            const rr = Math.max(10, th * 0.08);
+            bb.horz.forEach(hz => d.circle(hz.pt[0], hz.pt[1], rr, { color: BAR_COLOR, fill: BAR_COLOR, layer: 'REBAR' }));
+            // 폐합스터럽 깊이 치수 (브래킷 상단 기준)
+            let yPrev = sec.yBr;
+            const xd = n0(b.bW) + th * 3.2;
+            for (const sp of bb.stirrups) { d.dimV(sp.y, yPrev, n0(b.bW), xd, String(Math.round(yPrev - sp.y)), { h: th * 0.5 }); yPrev = sp.y; }
+        }
     }
     d.dimH(0, n0(b.bW), sec.yBr - n0(b.bH2) - n0(b.bH3), sec.yBr - n0(b.bH2) - n0(b.bH3) - th * 2.4);
     d.dimV(sec.yBr - n0(b.bH2), sec.yBr, n0(b.bW), n0(b.bW) + th * 1.5);
@@ -1407,10 +1505,23 @@ export function listSheets(p, opts = {}) {
         const nb = blocks(c).length;
         const rowsMemo = new Map();
         const rowsOf = (bi) => { if (!rowsMemo.has(bi)) rowsMemo.set(bi, safe(`철근제원 BLOCK${bi + 1}`, () => scheduleRows(p, c, bi)) || []); return rowsMemo.get(bi); };
+        // 철근 직경 출력 표기 (fy ≥ 400 → H): 접속슬래브 도면은 접속슬래브 fy, 그 외는 본체 fy. 철근 기호(재료표 기호와 같은 낱말)는 그대로
+        let markSet = null;
+        const marks = () => {
+            if (!markSet) { markSet = new Set(); for (let bi = 0; bi < nb; bi++) for (const r of rowsOf(bi)) if (r.mark) markSet.add(String(r.mark)); }
+            return markSet;
+        };
+        const hSheet = (d, title) => {
+            const fy = fyOfCat(p, /접속슬래브/.test(title) ? '접속슬래브' : /옹벽식/.test(title) ? '옹벽' : '');
+            if (!d || !(fy >= 400) || !Array.isArray(d.entities)) return d;
+            const ms = marks();
+            for (const e of d.entities) if (e.type === 'text') e.str = hText(e.str, fy, ms);   // 철근 기호는 ms 로 걸러진다
+            return d;
+        };
         const mkItem = (category, title, build) => {
             const n = String(++no).padStart(3, '0');
             const meta = { no: n, title, number: `${G.prefix || ''}${n}`, fileName: '' };
-            return { no: n, title, ci, category, key: `${ci}|${category}|${title}`, number: meta.number, build: () => build(meta) };
+            return { no: n, title, ci, category, key: `${ci}|${category}|${title}`, number: meta.number, build: () => hSheet(build(meta), title) };
         };
         const gen = [], str = [], etc = [];
         const Sg = S.gen, Ss = S.struct;
@@ -1495,13 +1606,24 @@ export function listSheets(p, opts = {}) {
             ])));
             // (2) 평면 배근도
             const g0 = safe('단면', () => sectionGeom(c, bi));
-            const planViews = (m) => composeSheet(p, c, S, m, [
+            // (2) 벽체 배근도 (ACulvert 구조도 (2): 표준단면도 + 좌/우측 벽체 외측·내측), 이어서 슬래브 평면 배근도
+            const wallKeys = g0 ? [
+                ...(Ss.show.wallL !== false ? ['left'] : []),
+                ...(Ss.show.wallR !== false ? ['right'] : []),
+                ...(Ss.show.wallIn !== false ? g0.walls.filter(w => w.kind === 'mid' && w.floor !== 2).map((w, j) => `mid:${j}`) : []),
+            ] : [];
+            const wallSheet = SCR.plan && SCR.plan.wallDrawing && wallKeys.length > 0;
+            if (wallSheet) str.push(mkItem('구조도', T(), (m) => composeSheet(p, c, S, m, [
                 Ss.show.planSection ? safe('표준단면도', () => sectionView(p, c, bi, Ss.scales.std, '표준단면도')) : null,
+                ...wallKeys.map(key => safe('벽체 배근도', () => wallRebarView(p, c, bi, key, Ss))),
+            ])));
+            const planViews = (m) => composeSheet(p, c, S, m, [
+                Ss.show.planSection && !wallSheet ? safe('표준단면도', () => sectionView(p, c, bi, Ss.scales.std, '표준단면도')) : null,
                 Ss.show.planTop && g0 && g0.kind !== 'U' ? safe('상부 평면', () => planRebarView(p, c, bi, 'top', Ss)) : null,
                 Ss.show.planMid && g0 && g0.kind === 'DOUBLE' ? safe('중간 평면', () => planRebarView(p, c, bi, 'mid', Ss)) : null,
                 Ss.show.planBottom ? safe('하부 평면', () => planRebarView(p, c, bi, 'bottom', Ss)) : null,
             ]);
-            if (SCR.plan && (Ss.show.planTop || Ss.show.planBottom || Ss.show.planSection)) str.push(mkItem('구조도', T(), planViews));
+            if (SCR.plan && (Ss.show.planTop || Ss.show.planBottom || (Ss.show.planSection && !wallSheet))) str.push(mkItem('구조도', T(), planViews));
             // (3) 수평 / 전단
             if (Ss.show.horz || Ss.show.shear) str.push(mkItem('구조도', T(), (m) => composeSheet(p, c, S, m, [
                 Ss.show.horz ? safe('수평철근', () => horzView(p, c, bi, Ss)) : null,
@@ -1564,8 +1686,10 @@ export function listSheets(p, opts = {}) {
                 const chunks = detailChunks(rows, Sa.rowsPerTable);
                 etc.push(mkItem('기타구조도', `접속슬래브 배근도(${i + 1})`, (m) => composeSheet(p, c, S, m, [
                     Sa.show.plan ? safe('평면', () => approachPlanRebarView(p, c, i, s)) : null,
+                    Sa.show.secA ? safe('단면 A-A', () => approachSecARebarView(p, c, i, s)) : null,
                     Sa.show.secB ? safe('단면 B-B', () => approachSecRebarView(p, c, i, s)) : null,
-                    Sa.show.bracket ? safe('브래킷', () => approachBracketView(c, a, Sa.scales.bracket || 30, Sa.show.dowel)) : null,
+                    Sa.show.bracket ? safe('브래킷', () => approachBracketView(c, a, Sa.scales.bracket || 30, Sa.show.dowel, { p, i, rows })) : null,
+                    Sa.show.dowel ? safe('다웰바', () => dowelDetailView(a, Sa.scales.dowel || 30)) : null,
                     Sa.show.shapes ? safe('철근상세', () => shapesBlock(chunks[0] ? chunks[0].rows : [], 3)) : null,
                     Sa.show.table ? safe('재료표', () => tableBlock(chunks[0] ? chunks[0].rows : [], G, { title: '철 근 재 료 표', summary: rows })) : null,
                 ])));

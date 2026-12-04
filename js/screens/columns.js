@@ -11,52 +11,11 @@ import { h, bCheck } from '../ui/dom.js';
 import { Drawing, COLOR, fmtLen } from '../cad/drawing.js';
 import { blocks } from '../core/model.js';
 import { sectionGeom } from '../calc/sectionGeom.js';
+import { midWalls, blockPlanLength, layoutColumns, defaultWallColumns, defaultColumns } from '../calc/columnsGeom.js';
+export { blockPlanLength, layoutColumns, defaultWallColumns, defaultColumns };
 
 const isCol = (t) => t === '사각기둥' || t === '원형기둥';
 const MAXN = 30;
-
-/** 블록의 중간벽체 (하층) */
-function midWalls(c, bi) {
-    return sectionGeom(c, bi).walls.filter(w => w.kind === 'mid' && w.floor !== 2);
-}
-
-/** 블록 평면 길이 (mm, 신축이음 폭 제외) */
-export function blockPlanLength(c, bi) {
-    const bl = blocks(c);
-    const b = bl[bi];
-    if (!b) return 0;
-    const j = c.joints || [];
-    const g0 = bi > 0 ? (+(j[bi] || {}).gap || 0) / 2 : 0;
-    const g1 = bi < bl.length - 1 ? (+(j[bi + 1] || {}).gap || 0) / 2 : 0;
-    return b.length * 1000 - g0 - g1;
-}
-
-export function layoutColumns(Lb, n, S = 1800, t = 600) {
-    n = Math.max(1, n | 0);
-    let sp = S;
-    let e = (Lb - (n - 1) * sp) / 2;
-    if (n > 1 && e < Math.max(t, 500)) {
-        sp = Math.floor((Lb - 2 * Math.max(t, 700)) / (n - 1) / 10) * 10;
-        e = (Lb - (n - 1) * sp) / 2;
-    }
-    const ctc = Array.from({ length: n }, (_, k) => (k === 0 ? Math.round(e) : sp));
-    return { n, ctc, t: Array.from({ length: n }, () => t) };
-}
-
-export function defaultWallColumns(Lb, C) {
-    const S = 1800;
-    const n = Math.max(1, Math.floor((Lb - 2000) / S + 1e-9) + 1);
-    return layoutColumns(Lb, n, S, Math.max(600, C || 0));
-}
-
-function defaultBlock(c, bi) {
-    const Lb = blockPlanLength(c, bi);
-    return { walls: midWalls(c, bi).map(w => defaultWallColumns(Lb, w.t)) };
-}
-
-export function defaultColumns(c) {
-    return { sameT: false, showAll: false, blocks: blocks(c).map(b => defaultBlock(c, b.index)) };
-}
 
 function ensure(ctx) {
     const c = ctx.c;

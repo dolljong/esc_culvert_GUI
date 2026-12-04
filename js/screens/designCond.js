@@ -13,7 +13,7 @@ import {
     CORROSION, EARTH_P, SITE_CLASSES, LIVE_METHODS, LIVE_KINDS, LIVE_STDS, ROAD_GRADES, RAIL_GRADES, DELTA_OPTIONS,
     GIRDER_METHODS, GIRDER_SHEAR_OPTS,
 } from '../calc/design.js';
-import { liveSurcharge } from '../calc/loads.js';
+import { liveSurcharge, loadCases } from '../calc/loads.js';
 import { checkCondition } from '../calc/loadHelpers.js';
 
 
@@ -200,8 +200,9 @@ function sitePopup() {
 
 // ── 탭: 설계선택사항 ────────────────────────────────────────────────
 
-function optRows() {
+function optRows(ctx) {
     const o = (k) => `opt.${k}`;
+    const d = getDesign(ctx.p);
     return [
         { g: '모델링', a: '사각암거시 경사지간의 고려', cell: S(o('skew'), ['고려안함', '고려(시점기준)', '고려(종점기준)']) },
         { g: '모델링', a: '강역고려', cell: B(o('rigid')) },
@@ -224,7 +225,7 @@ function optRows() {
         { g: '단면검토시', a: '외측 벽체 검토 방법', cell: S(o('outerWall'), ['벽체로 검토', '슬래브로 검토']) },
         { g: '단면검토시', a: '절점부 보강철근 판정시 인장응력 ft', cell: S(o('ft'), ['0.08√fck', '0.13√fck', '0.17√fck']) },
         { g: '단면검토시', a: '하부슬래브 중앙부 부모멘트 검토(부력앵커설치시)', cell: S(o('negMoment'), ['고려안함', '고려']) },
-        { g: '단면검토시', a: '외측벽체 철근CTC 적용방법(곡선)', cell: S(o('ctcCurve'), ['CTC적용', '실거리적용']) },
+        { g: '단면검토시', a: '외측벽체 철근CTC 적용방법(곡선) — 곡선 외측벽 단면이 없어 계산에 쓰지 않음', cell: S(o('ctcCurve'), ['CTC적용', '실거리적용']) },
         { g: '단면검토시', a: '접속슬래브 전단검토시 하중산정위치', cell: S(o('approachShear'), ['지점위치', '지점에서 d 위치', '지점에서 1/2d 위치']) },
         { g: '단면검토시', a: '1련암거시 벽체와 일체된 슬래브의 Vc', cell: S(o('vcSingle'), ['1/6√fck', '0.25√fck']) },
         { g: '전단검토시', a: '최소전단철근 고려', b: '벽체', cell: B(o('minShearWall')) },
@@ -239,8 +240,16 @@ function optRows() {
         { g: '전단검토시', a: '거더검토시 단면력산정', b: '정모멘트 (wL²/n)', cell: S(o('girderPos'), [8, 10, 11, 12, 14, 16]) },
         { g: '전단검토시', a: '거더검토시 단면력산정', b: '부모멘트 (wL²/n)', cell: S(o('girderNeg'), [8, 9, 10, 11, 12]) },
         { g: '전단검토시', a: '거더검토시 단면력산정', b: '전단력 (n·wL/2)', cell: S(o('girderV'), [1.0, 1.15, 1.2]) },
-        { g: '내진해석시', a: '말뚝기초 Mode 선택(NLLink)', cell: S(o('pileMode'), ['COMB', 'HISTORY']) },
+        { g: '내진해석시', a: '말뚝기초 Mode 선택(NLLink) — 말뚝은 선형 스프링으로 모델링하여 계산에 쓰지 않음', cell: S(o('pileMode'), ['COMB', 'HISTORY']) },
         { g: '내진해석시', a: '붕괴방지 해석시 응답수정계수 R(3.0) 적용', cell: B(o('applyR')) },
+        { g: '내진해석시', a: '감쇠율 보정계수 Cd 적용', cell: B(o('eqCd')), hint: 'Cd = 1.5/(40h+1) + 0.5 (응답변위법 Sa 에 곱함)' },
+        { g: '내진해석시', a: '감쇠율 h', cell: d.opt.eqCd ? N(o('eqDampH'), { dec: 3 }) : dash(), hint: '붕괴방지 0.2' },
+        { g: '내진해석시', a: '설계응답스펙트럼 To/Ts 구간 적용', cell: B(o('eqTsBranch')), hint: 'Ca = Fa·A, Cv = Fv·A, Ts = Cv/(2.5Ca)' },
+        { g: '내진해석시', a: '구체 관성력', cell: S(o('eqInertia'), ['a(z)/g', 'KH(1−0.015z)']) },
+        { g: '내진해석시', a: '지진시 지반반력계수 동적 Ed 사용', cell: B(o('eqKvDyn')), hint: 'Ed = 2(1+ν)·γ/g·(비율·Vo)²' },
+        { g: '내진해석시', a: '전단파속도 비율 (Vs/Vo)', cell: d.opt.eqKvDyn ? N(o('eqVsRatio'), { dec: 2 }) : dash(), hint: '붕괴방지수준 0.5' },
+        { g: '내진해석시', a: '전단 지반스프링 (Ks = λK) 적용', cell: B(o('eqShearSpring')), hint: '상부슬래브 Ksb, 측벽 Kss, 하부슬래브 수평' },
+        { g: '내진해석시', a: '전단스프링 비율 λ', cell: d.opt.eqShearSpring ? N(o('eqLambda'), { dec: 3 }) : dash() },
         { g: '내진해석시', a: '지진하중 재하방향', cell: S(o('eqDir'), ['좌측에서 우측으로 재하', '우측에서 좌측으로 재하', '양쪽에서 재하']) },
         { g: '철도', a: '철도상재하중시 가상토압계수 0.4 적용', cell: B(o('railK04')) },
         { g: '철도', a: '장대레일 종하중 선정시 분포폭 고려', cell: B(o('railLongWidth')) },
@@ -248,6 +257,9 @@ function optRows() {
         { g: '기타', a: '변형계수(α)', b: '지진시', cell: N(o('alphaSeis')) },
         { g: '기타', a: '노출암거시 유효폭상한', cell: S(o('exposedWidth'), ['2.1m', '1.5m']) },
         { g: '기타', a: 'Mass 기초 부력검토 적용', cell: B(o('massBuoy')) },
+        { g: '기타', a: '기초 지지력 산정식', cell: S(o('bearingMethod'), ['Hansen', 'Terzaghi']), hint: '기초부 설정(직접기초)을 입력했으면 그쪽 산정식·상한값을 씁니다. Terzaghi: 형상계수 α = 1 + 0.3B/L, β = 0.5 − 0.1B/L (L = 암거 연장)' },
+        { g: '기타', a: '부력검토 안전율', cell: N(o('buoyFS'), { dec: 2 }) },
+        { g: '기타', a: '부력검토 측면마찰력', cell: S(o('buoyFriction'), ['토피구간만', '구조물 측면 전체']), hint: '토피구간만: 구조물 위 흙의 파괴면 마찰만 (벽체-뒷채움 마찰 무시, ACulvert 방식)' },
         { g: '기타', a: '부력방지앵커 안전율', cell: N(o('anchorFS'), { dec: 2 }) },
         { g: '기타', a: '배력철근 산정시 기준철근', cell: S(o('distBase'), ['사용철근', '필요철근']) },
         { g: '기타', a: '강관말뚝 허용지지력 산정시 말뚝내부흙 포함', cell: B(o('pileSoil')) },
@@ -291,8 +303,10 @@ function liveRows(ctx) {
         { g: '상재하중', a: '하중종류', cell: S('live.kind', LIVE_KINDS) },
         { g: '상재하중', a: '설계기준', cell: S('live.std', LIVE_STDS) },
         { g: '상재하중', a: '하중등급', cell: lv.kind === '철도' ? S('live.railGrade', RAIL_GRADES) : lv.kind === '도로' ? S('live.grade', ROAD_GRADES) : dash() },
+        { g: '상재하중', a: '이동하중 차도폭 Wc', cell: lv.method === '이동하중' && lv.kind === '도로' ? N('live.roadW', { dec: 2 }) : dash(), unit: 'm', hint: '재하 차로수 산정용. 0 이면 암거 연장을 쓴다. 차량 진행방향은 설계선택사항 ▸ 모델링 ▸ 차량 진행 방향.' },
         { g: '상재하중', a: '사용자 상재하중', cell: lv.kind === '사용자상재하중' ? N('live.userQ', { dec: 3 }) : dash(), unit: 'kN/m²' },
-        { g: '상재하중', a: '연직토압할증계수', cell: N('live.vFactor', { dec: 3 }), hint: '상부 토사 연직하중에 곱하는 할증계수' },
+        { g: '상재하중', a: '연직토압할증계수 자동 (αH)', cell: B('live.vAuto'), hint: 'αH = 1.05 − 0.025h ≥ 0.875 (토피 h > 2 m), h ≤ 2 m 는 1.0' },
+        { g: '상재하중', a: '연직토압할증계수', cell: lv.vAuto ? dash() : N('live.vFactor', { dec: 3 }), hint: '상부 토사 연직하중에 곱하는 할증계수' },
         { g: '상재하중', a: '활하중에 의한 수평토압(10 x Ko)', cell: B('live.hLive') },
         { g: '상재하중', a: '활하중산정시 최소 10kN/m²', cell: B('live.min10') },
     ];
@@ -469,8 +483,12 @@ export default {
             let lines = [];
             try {
                 const cond = checkCondition(ctx.p, ctx.c, 0);
+                const mv = d.live.method === '이동하중' && d.live.kind === '도로' ? loadCases(ctx.p, ctx.c, 0).find(cs => cs.key === 'LIVEMV') : null;
+                if (mv) lines = [`이동하중 (${d.live.grade})`, ...mv.text.slice(0, -1)];
+                else {
                 const r = liveSurcharge(d, cond.cover);
                 lines = [`상재하중 (${d.live.kind}${d.live.kind === '도로' ? ' ' + d.live.grade : d.live.kind === '철도' ? ' ' + d.live.railGrade : ''})`, `${cond.name} 토피 ${cond.cover.toFixed(3)} m`, ...r.lines, `적용 상재하중 q = ${r.q.toFixed(3)} kN/m²`];
+                }
             } catch (e) { lines = ['상재하중 계산 불가: ' + e.message]; }
             lines.forEach((t, i) => dr.text(0, -i * 600, t, { color: i === lines.length - 1 ? COLOR.YELLOW : COLOR.GREEN, align: 'left', h: i === 0 ? 400 : 300 }));
             return dr;

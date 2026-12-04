@@ -33,6 +33,32 @@ export const DIAS = ['D10', 'D13', 'D16', 'D19', 'D22', 'D25', 'D29', 'D32', 'D3
 /** 고강도(SD400 이상) 표기: 제원은 같은 호칭의 D 와 동일 */
 export const H_DIAS = DIAS.map(d => 'H' + d.slice(1));
 
+/** 출력 표기: 항복강도 fy ≥ 400 MPa 이면 H, 아니면 D (입력값은 D 그대로, 출력에서만 바꾼다) */
+export function diaLabel(dia, fy) {
+    const k = normDia(dia);
+    if (!k) return dia;
+    return +fy >= 400 ? 'H' + k.slice(1) : k;
+}
+const DIA_TOKEN = new RegExp(`(^|[^A-Za-z0-9_])D(${DIAS.map(d => d.slice(1)).join('|')})(?![0-9.])`, 'g');
+/**
+ * 문장 속 철근 직경 (D16 …) 을 출력 표기로 바꾼다. fy < 400 이면 그대로.
+ * marks: 철근 기호 집합 — 문장 전체 또는 맨 앞 낱말이 기호이면 그 낱말은 바꾸지 않는다 (예: 수평철근 기호 D10).
+ */
+export function hText(str, fy, marks) {
+    if (!(+fy >= 400) || typeof str !== 'string' || str.indexOf('D') < 0) return str;
+    const t = str.trim();
+    if (marks && marks.has(t)) return str;
+    let head = '', body = str;
+    if (marks) { const m = /^(\s*)(\S+)(\s+)/.exec(str); if (m && marks.has(m[2])) { head = m[0]; body = str.slice(m[0].length); } }
+    return head + body.replace(DIA_TOKEN, (_, a, n) => `${a}H${n}`);
+}
+/** 부위(재료표 cat)의 항복강도: 접속슬래브는 env.fyApproach, 옹벽(옹벽식 날개벽 설계)은 wall.fy, 그 외 env.fy */
+export function fyOfCat(p, cat) {
+    const env = (p && p.design && p.design.env) || {};
+    if (cat === '옹벽') return +(p && p.design && p.design.wall && p.design.wall.fy) || +env.fy || 300;
+    return cat === '접속슬래브' ? (+env.fyApproach || +env.fy || 300) : (+env.fy || 300);
+}
+
 //            단위질량 kg/m, 단면적 mm², 지름 mm, 둘레 mm, 구부림반지름 mm, 절곡 적용값 mm
 const BASE = {
     D10: [0.560, 71.33, 9.53, 30, 100, 157],
@@ -827,7 +853,7 @@ export function steelAt(layout, member, face, s) {
  * 설계검토 위치 (매뉴얼 5.2.6 행 순서).
  * 반환: [{ member, title, label, s, face (인장면), group (frame 부재군), x (m, 부재군 시점부터) }]
  */
-export function checkPositions(g) {
+export function checkPositions(g, opts = {}) {
     const out = [];
     const slab = (member, title, supFace, midFace) => {
         const sp = spansOf(g, member);
@@ -855,6 +881,15 @@ export function checkPositions(g) {
         out.push({ member, title, label: '상부', s: 0, face: 'O', group: member, x: toX(0) });
         out.push({ member, title, label: '중앙부', s: H / 2, face: 'I', group: member, x: toX(H / 2) });
         out.push({ member, title, label: '하부', s: H, face: 'O', group: member, x: toX(H) });
+    }
+    // opts.midWalls: 중간벽체 (수평철근 검토용) — 상부/중앙부/하부 × 좌측면·우측면
+    if (opts.midWalls) {
+        for (const m of mainMembers(g).filter(q => /^mid(U)?:/.test(q.key))) {
+            const Hm = faceRefSpan(g, m.key);
+            for (const [label, s] of [['상부', 0], ['중앙부', Hm / 2], ['하부', Hm]]) {
+                for (const face of ['L', 'R']) out.push({ member: m.key, title: m.title, label: `${label} (${face === 'L' ? '좌측면' : '우측면'})`, s, face, group: m.key, x: null });
+            }
+        }
     }
     return out;
 }

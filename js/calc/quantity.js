@@ -21,11 +21,11 @@ import { normalizeCross, crossShapes, crossCells, BARRIER_H } from './crossGeom.
 import { foundRowOfBlock } from './foundType.js';
 import { installedWings, integralElevation, wallSection, defaultWallDim, defaultIntegral, WING_NAMES } from './wingGeom.js';
 import { getApproach, approachSection, approachPlan } from './approachGeom.js';
-import { hasApproach } from './approachRebar.js';
+import { hasApproach, approachDims } from './approachRebar.js';
 import { getParapet, parapetSide, parapetApplicable } from './parapetGeom.js';
-import { excavationAt } from './earthwork.js';
+import { excavationAt, getEarthwork } from './earthwork.js';
 import { scheduleSummary } from './barSchedule.js';
-import { normDia, barInfo, DIAS } from './rebar.js';
+import { normDia, barInfo, DIAS, diaLabel, fyOfCat } from './rebar.js';
 import { getDesign } from './design.js';
 import { blockFrame } from './rebarPlan.js';
 import { columnWalls } from './beamCol.js';
@@ -86,6 +86,7 @@ export function defaultQuantityOptions() {
         refBasis: true,                 // 엑셀: 산출근거 셀 참조
         rebarWaste: true,               // 철근 할증율 적용
         wallInTotal: false,             // 옹벽수량을 총괄집계표에 합산
+        earthEnds: '양단',              // 토공 터파기 끝단(암거 시·종점) 경사부: '양단' | '시점만'(ACulvert 성과품) | '없음'
         items: Object.fromEntries(OUTPUT_ITEMS.map(([k, , v]) => [k, v])),
         general: {
             shore: '강관', scaffold: '강관', scaffoldDeduct: 500,
@@ -430,12 +431,45 @@ function bodyGeneral(ctx, bi) {
         }
     }
     if (apronConc) plain.push(apronConc);
-    // ── 버림콘크리트 ──
+    // ── 접속슬래브 받침 브래킷 (ACulvert 블럭 산출근거 ⑦⑧): 단면 (bH2 + bH2+bH3)/2 x bW, 길이 = 접속슬래브 폭 ──
+    const brackets = [];
+    if (hasApproach(c)) {
+        getApproach(c).list.forEach((a, i) => {
+            const abi = Math.max(0, Math.min(nb - 1, ((a.s && a.s.ref) | 0) - 1));
+            if (abi !== bi) return;
+            let D = null;
+            try { D = approachDims(p, c, i); } catch { D = null; }
+            const b = a.bracket || {};
+            const bW = n0(b.bW), h2 = n0(b.bH2), h3 = n0(b.bH3);
+            if (!D || !(bW > 0) || !(h2 + h3 > 0) || !(D.Wa > 0)) return;
+            const nm = `브래킷-${a.side || i + 1}`;
+            const Lb = m(D.Wa);
+            reinf.push(S.add(cBody, `(${nm})`, `((${m(h2)} + ${m(h2 + h3)}) / 2 x ${m(bW)}) x ${Lb}`));
+            formLines.push(['wallOut', `(${nm})`, `(${m(h2)} + ${m(Math.hypot(bW, h3))}) x ${Lb}`]);
+            formLines.push(['wallOut', `(${nm} 마구리)`, `{(${m(h2)} + ${m(h2 + h3)}) / 2 x ${m(bW)}} x 2`]);
+            const yb = D.sec.yBr - h2;                     // 외단 하면 (구조물 하면 기준)
+            brackets.push({ nm, bW, Lb, hOut: yb, hIn: yb - h3 });
+        });
+    }
+    // ── 버림콘크리트 (기초형식 구간의 시·종점 연장 포함: ACulvert 3.8 x 0.1 x 12.749) ──
+    const fRow = foundRowOfBlock(c, bi);
+    const ext0 = bi === 0 ? Math.max(0, -n0(fRow.s && fRow.s.off)) : 0;
+    const ext1 = bi === nb - 1 ? Math.max(0, n0(fRow.e && fRow.e.off)) : 0;
+    const Lf = ext0 + ext1 > 0 ? f3(Lv + (ext0 + ext1) / 1000) : L;      // 버림·잡석 길이
+    const WlLean = g.lean ? g.baseX1 - g.baseX0 + 2 * g.lean.w : 0;
     if (g.lean) {
-        const Wl = g.baseX1 - g.baseX0 + 2 * g.lean.w;
-        plain.push(S.add(cLean, '(버림콘크리트)', `${m(Wl)} x ${m(g.lean.t)} x ${L}`));
+        plain.push(S.add(cLean, '(버림콘크리트)', `${m(WlLean)} x ${m(g.lean.t)} x ${Lf}`));
         if (g.H4 > 0) plain.push(S.add(cLean, '(측면 버림)', `{${m(g.lean.t)} x ${m(g.H4)} x ${L}} x 2`));
-        formLines.push(['lean', '(버림콘크리트)', `${m(g.lean.t)} x ${L} x 2`]);
+        formLines.push(['lean', '(버림콘크리트 : 측면)', `${m(g.lean.t)} x ${Lf} x 2`]);
+        if (o.basis !== BASIS[1]) {
+            const ends = [bi === 0 ? fr.sin0 || 1 : null, bi === nb - 1 ? fr.sin1 || 1 : null].filter(v => v != null);
+            if (ends.length) formLines.push(['lean', '(버림콘크리트 : 시,종점면)', ends.map(sn => `${m(g.lean.t)} x ${m(WlLean / sn)}`).join(' + ')]);
+        }
+    }
+    // 잡석채움 (잡석기초: 버림 하부, ACulvert 일반수량 '잡석채움')
+    if (fRow.type === '잡석기초' && n0(fRow.rubble) > 0) {
+        const Wr = WlLean || g.W;
+        S.add({ group: '잡석채움', spec: `t=${n0(fRow.rubble)}mm`, unit: 'm³' }, '(기초 하부)', `${m(Wr)} x ${m(n0(fRow.rubble))} x ${Lf}`);
     }
     if (!it.concrete) for (const k of [...S.map.keys()]) if (k.startsWith('콘크리트|')) { S.items = S.items.filter(x => x.key !== k); S.map.delete(k); }
 
@@ -455,6 +489,7 @@ function bodyGeneral(ctx, bi) {
         (byPart[k] || (byPart[k] = { part: e.part, Lx, lens: [] })).lens.push(e.len);
     }
     const wallArea = { wallOut: 0, wallIn: 0, mid: 0 };
+    let slabArea = 0;
     const formOrder = ['wallOut', 'wallIn', 'mid', 'slab'];
     const pieces = Object.values(byPart).sort((a, b) => formOrder.indexOf(a.part) - formOrder.indexOf(b.part));
     const formVals = [];
@@ -462,6 +497,7 @@ function bodyGeneral(ctx, bi) {
         const sum = pc.lens.length > 1 ? `(${pc.lens.map(m).join(' + ')})` : m(pc.lens[0]);
         const v = it.form ? S.add(F(pc.part), `(${PART_LABEL[pc.part]})`, `${sum} x ${pc.Lx}`) : evalExpr(`${sum} x ${pc.Lx}`);
         if (wallArea[pc.part] != null) wallArea[pc.part] += v;
+        if (pc.part === 'slab') slabArea += v;
         formVals.push(v);
     }
     for (const cw of cols) {
@@ -469,15 +505,16 @@ function bodyGeneral(ctx, bi) {
         const v = it.form ? S.add(F('mid'), cw.round ? '(원형기둥)' : '(사각기둥)', `${per} x ${m(cw.H)} x ${cw.n}`) : 0;
         wallArea.mid += v;
     }
+    let endFace = 0, bracketForm = 0;
     if (it.form) {
         // 단부 마구리 (블록 양단, 실적기준 제외)
         if (o.basis !== BASIS[1]) {
             const A = concreteArea(g) / 1e6;
             const sn0 = fr.sin0 || 1, sn1 = fr.sin1 || 1;
             const ex = Math.abs(sn0 - sn1) < 1e-6 ? (Math.abs(sn0 - 1) < 1e-9 ? `${f4(A)} x 2` : `${f4(A)} / ${f4(sn0)} x 2`) : `${f4(A)} / ${f4(sn0)} + ${f4(A)} / ${f4(sn1)}`;
-            S.add(F('wallOut'), '(단부 마구리)', ex);
+            endFace = S.add(F('wallOut'), '(단부 마구리)', ex);
         }
-        for (const [part, cap, ex] of formLines) S.add(F(part), cap, ex);
+        for (const [part, cap, ex] of formLines) { const v = S.add(F(part), cap, ex); if (/브래킷/.test(cap)) bracketForm += v; }
     }
 
     // ── 동바리 ──
@@ -487,6 +524,8 @@ function bodyGeneral(ctx, bi) {
             if (cell.floor === 1 && g.kind === 'DOUBLE') { /* 하층도 중간슬래브 동바리 필요 */ }
             S.add(shoreDef, '(본체 내공)', `${m(cell.B)} x ${m(cell.y1 - cell.y0)} x ${spanL(fr, cell.x0, cell.x1)}`);
         }
+        // 브래킷 동바리: 구조물 하면 ~ 브래킷 하면 (벽면·외단 평균) x 돌출폭 x 길이
+        for (const br of brackets) S.add(shoreDef, `(${br.nm})`, `(${m(br.hIn)} + ${m(br.hOut)}) / 2 x ${m(br.bW)} x ${br.Lb}`);
     }
     // ── 비계 ──
     if (it.scaffold) {
@@ -494,11 +533,16 @@ function bodyGeneral(ctx, bi) {
         S.add({ group: '비계', spec: `${o.general.scaffold}비계`, unit: 'm²' }, '(외측면)', `(${m(g.Htot)} - ${m(ded)}) x ${L} x 2`);
     }
     // ── 스페이서 ──
+    // ACulvert: 벽체용 = 벽체 거푸집 (외측면은 슬래브 측면 제외) + 단부 마구리,
+    //          슬래브 및 기초용 = 슬래브 거푸집 (하면·헌치·슬래브 측면) + 하부슬래브 저면 (폭 x 길이)
     if (it.spacer) {
-        const wa = [wallArea.wallOut, wallArea.wallIn, wallArea.mid].filter(v => v > 0);
-        if (wa.length) S.add({ group: '스페이서', spec: '벽체용', unit: 'm²' }, '(벽체 거푸집면적)', wa.map(f3).join(' + '));
-        const ns = g.kind === 'U' ? 1 : g.kind === 'DOUBLE' ? 3 : 2;
-        S.add({ group: '스페이서', spec: '슬래브 및 기초용', unit: 'm²' }, '(슬래브 평면적)', `${m(g.W)} x ${L} x ${ns}`);
+        const slabEdge = (n0(g.kind === 'U' ? 0 : g.UT) + n0(g.LT) + n0(g.kind === 'DOUBLE' ? g.MT : 0)) / 1000;
+        const edgeA = g.kind === 'U' ? 0 : evalExpr(`${f3(slabEdge)} x ${L} x 2`);
+        const wOut = Math.max(0, wallArea.wallOut - edgeA);
+        const wa = [wOut, wallArea.wallIn, wallArea.mid, endFace, bracketForm].filter(v => v > 0);
+        if (wa.length) S.add({ group: '스페이서', spec: '벽체용', unit: 'm²' }, '(벽체 거푸집 + 단부 마구리)', wa.map(f3).join(' + '));
+        const sl = [slabArea, edgeA].filter(v => v > 0).map(f3);
+        S.add({ group: '스페이서', spec: '슬래브 및 기초용', unit: 'm²' }, '(슬래브 거푸집 + 저면)', [...sl, `${m(g.W)} x ${L}`].join(' + '));
     }
     // ── 이음부 (블록 종점 신축이음: 마지막 블록 제외) ──
     const hasJoint = bi < nb - 1;
@@ -520,7 +564,15 @@ function bodyGeneral(ctx, bi) {
     const wallsLow = g.walls.filter(w => w.floor !== 2);
     const nAll = wallsLow.reduce((s, w, i) => s + (cj ? n0(cj[i] && cj[i].n) : 2), 0);
     const nOut = wallsLow.reduce((s, w, i) => s + (w.kind === 'outer' ? (cj ? n0(cj[i] && cj[i].n) : 2) : 0), 0);
-    if (it.cjoint && nAll > 0) S.add({ group: '시공이음 면정리', unit: 'm' }, '(벽체 수평 시공이음)', `${nAll} x ${L}`);
+    // 시공이음 면정리 = 벽두께 x 길이 x 이음수 (m², ACulvert '{0.3 x 12.549} x 2')
+    if (it.cjoint && nAll > 0) {
+        wallsLow.forEach((w, i) => {
+            const n = cj ? n0(cj[i] && cj[i].n) : 2;
+            if (!(n > 0) || (w.kind === 'mid' && colIdx.has(w.index))) return;
+            const nm = w.kind === 'outer' ? (w.side === 'L' ? '좌측' : '우측') : `중간벽${w.index + 1}`;
+            S.add({ group: '시공이음 면정리', unit: 'm²' }, `(${nm})`, `{${m(w.t)} x ${spanL(fr, w.x0, w.x1)}} x ${n}`);
+        });
+    }
     if (it.swell && nOut > 0) S.add({ group: '팽창성 지수재', unit: 'm' }, '(외측벽체 시공이음)', `${nOut} x ${L}`);
     if (hasJoint) {
         if (it.waterstop) {
@@ -637,20 +689,62 @@ function approachGeneral(ctx, a, i) {
     const S = new QSet(`g-a${i}`, `접속슬래브${i + 1} 산출근거`, '일반', { type: 'approach', idx: i });
     const g = sectionGeom(c, 0);
     const sec = approachSection(c, a, g);
-    let Lw = 0;
-    try { const pl = approachPlan(p, c, a); Lw = Math.abs(pl.staE - pl.staS) * K; } catch { Lw = 0; }
-    if (!(Lw > 0)) Lw = g.W;
-    const A = polyArea(sec.slab) / 1e6;
     const it = o.items;
+    // 평면 (ACulvert 접속슬래브 산출근거): 구조물쪽 변 Win, 먼 쪽 변 Wout, 옆변 = 길이 / sin(끝변 각도)
+    const Lt = n0(a.L1) + n0(a.L2) + n0(a.L3) || sec.Ltot;
+    let Win = 0, Wout = 0;
+    try {
+        const pl = approachPlan(p, c, a);
+        Win = Math.abs(pl.staOn(pl.staE, a.e.ang, pl.vIn) - pl.staOn(pl.staS, a.s.ang, pl.vIn)) * K;
+        Wout = Math.abs(pl.staOn(pl.staE, a.e.ang, pl.vOut) - pl.staOn(pl.staS, a.s.ang, pl.vOut)) * K;
+    } catch { Win = Wout = 0; }
+    if (!(Win > 0)) Win = g.W;
+    if (!(Wout > 0)) Wout = Win;
+    const sinOf = (ang) => Math.abs(Math.sin((n0(ang) || 90) * Math.PI / 180)) || 1;
+    const Ls0 = Lt / sinOf(a.s && a.s.ang), Ls1 = Lt / sinOf(a.e && a.e.ang);
+    const H1 = n0(a.H1), H2 = n0(a.H2);
+    const A = polyArea(sec.slab) / 1e6;                 // 종단면적 (두께 변화 반영)
+    const Wavg = `(${m(Win)} + ${m(Wout)}) / 2`;
     const cAp = { group: '콘크리트', spec: concSpec(o, d, 'approach'), unit: 'm³' };
-    let v = 0;
-    if (it.concrete) v = S.add(cAp, `(접속슬래브-${a.side})`, `${f4(A)} x ${m(Lw)}`);
-    if (it.form) {
-        const H1 = n0(a.H1), H2 = n0(a.H2);
-        S.add({ group: '거푸집', spec: formName(o, 'approach'), sub: '0~7m', unit: 'm²' }, `(접속슬래브-${a.side})`, `(${m(H1)} + ${m(H2)}) x ${m(Lw)} + ${f4(A)} x 2`);
+    const cLean = { group: '콘크리트', spec: concSpec(o, d, 'lean'), sub: '버림', unit: 'm³' };
+    const lean = (c.section && c.section.lean) || { t: 100, w: 100 };
+    const lt = n0(lean.t), lw = n0(lean.w);
+    let v = 0, vl = 0;
+    if (it.concrete) {
+        v = S.add(cAp, '(접속슬래브)', H1 === H2 ? `${m(Lt)} x ${m(H1)} x ${Wavg}` : `${f4(A)} x ${Wavg}`);
+        if (lt > 0) vl = S.add(cLean, '(버림콘크리트)', `(${m(Lt)} + ${m(lw)}) x (${m(lw)} + ${m((Win + Wout) / 2)} + ${m(lw)}) x ${m(lt)}`);
     }
-    if (it.pour && v) S.add({ group: '콘크리트 타설', spec: '펌프카타설', sub: '0~15m', unit: 'm³' }, '(철근콘크리트)', f3(v));
-    if (it.spacer) S.add({ group: '스페이서', spec: '슬래브 및 기초용', unit: 'm²' }, '(평면적)', `${m(sec.Ltot)} x ${m(Lw)}`);
+    if (it.pour) {
+        if (v) S.add({ group: '콘크리트 타설', spec: '펌프카타설', sub: '0~15m', unit: 'm³' }, '(철근콘크리트)', f3(v));
+        if (vl) S.add({ group: '콘크리트 타설', spec: '무근', sub: 'VIB제외', unit: 'm³' }, '(무근콘크리트)', f3(vl));
+    }
+    // 거푸집: 옆변 2 + 먼 쪽 변 (구조물쪽 변은 스티로폼). 두께가 변하면 옆면 = 종단면적 / sin
+    let vForm = 0;
+    if (it.form) {
+        const fA = { group: '거푸집', spec: formName(o, 'approach'), sub: '0~7m', unit: 'm²' };
+        const side = (Ls, ang) => (H1 === H2 ? `${m(Ls)} x ${m(H1)}` : `${f4(A)} / ${f4(sinOf(ang))}`);
+        vForm += S.add(fA, '(접속슬래브 : 시점측면)', side(Ls0, a.s && a.s.ang));
+        vForm += S.add(fA, '(접속슬래브 : 종점측면)', side(Ls1, a.e && a.e.ang));
+        vForm += S.add(fA, '(접속슬래브 : 외측)', `${m(H1)} x ${m(Wout)}`);
+        if (lt > 0) {
+            const fL = { group: '거푸집', spec: formName(o, 'lean'), sub: '0~7m', unit: 'm²' };
+            S.add(fL, '(버림 : 시점마감면)', `(${m(Ls0)} + ${m(lw)}) x ${m(lt)}`);
+            S.add(fL, '(버림 : 종점마감면)', `(${m(Ls1)} + ${m(lw)}) x ${m(lt)}`);
+            S.add(fL, '(버림 : 외측)', `(${m(lw)} + ${m(Wout)} + ${m(lw)}) x ${m(lt)}`);
+        }
+    }
+    if (it.spacer) {
+        if (vForm) S.add({ group: '스페이서', spec: '벽체용', unit: 'm²' }, '(거푸집 수직 수량과 동일)', f3(vForm));
+        S.add({ group: '스페이서', spec: '슬래브 및 기초용', unit: 'm²' }, '(평면적)', `${m(Lt)} x ${Wavg}`);
+    }
+    // 다웰바: 구조물쪽 변 / 간격 (ACulvert INT(L / ctc))
+    const dw = a.dowel || {};
+    if (it.dowel && dw.dia && n0(dw.ctc) > 0) {
+        const n = Math.floor(Win / n0(dw.ctc) + 1e-9);
+        S.add({ group: '다웰바', spec: `${dw.dia}, L=${n0(dw.len).toLocaleString('en-US')}mm`, unit: 'EA' }, '(다웰바)', String(n), { text: `INT(${m(Win)} / ${m(n0(dw.ctc))}) = ${n}` });
+    }
+    // 스티로폼: 구조물쪽 단면 (Win x H2)
+    if (it.styro) S.add({ group: '스티로폼', spec: `${o.general.styro} mm`, unit: 'm²' }, '(구조물 접속면)', `${m(Win)} x ${m(H2)}`);
     return S;
 }
 
@@ -702,9 +796,10 @@ function rebarSheets(ctx, sum) {
         }
         const list = [...grp.values()].sort((a, b2) => DIAS.indexOf(a.dia) - DIAS.indexOf(b2.dia));
         for (const e of list) {
-            const def = byDiaMode ? { group: '철근', spec: e.dia, unit: 'TON' } : { group: '철근', spec: gradeOf(e.cat), unit: 'TON' };
+            const dl = diaLabel(e.dia, fyOfCat(ctx.p, e.cat));
+            const def = byDiaMode ? { group: '철근', spec: dl, unit: 'TON' } : { group: '철근', spec: gradeOf(e.cat), unit: 'TON' };
             const ex = e.f !== 1 ? `${f3(e.len)} x ${f3(e.mass)} x ${e.f} / 1000` : `${f3(e.len)} x ${f3(e.mass)} / 1000`;
-            S.add(def, `(${e.cat}${byDiaMode ? '' : ' ' + e.dia})`, ex, { text: `${e.dia} : ${ex}  (길이 m x 단위중량 kg/m${e.f !== 1 ? ' x 할증' : ''} / 1000)` });
+            S.add(def, `(${e.cat}${byDiaMode ? '' : ' ' + dl})`, ex, { text: `${dl} : ${ex}  (길이 m x 단위중량 kg/m${e.f !== 1 ? ' x 할증' : ''} / 1000)` });
         }
         // 가공조립 (할증 제외 순중량)
         const asm = new Map();
@@ -718,7 +813,7 @@ function rebarSheets(ctx, sum) {
     return sets;
 }
 
-function rebarMatrix(sum, o) {
+function rebarMatrix(sum, o, p) {
     const cats = Object.keys(sum.byCat);
     const dias = Object.keys(sum.byDia);
     const items = dias.map(dk => {
@@ -729,10 +824,60 @@ function rebarMatrix(sum, o) {
         });
         const total = vals.reduce((s, v) => s + (v || 0), 0);
         const bi = barInfo(dk);
-        return { key: `철근|${dk}||TON`, group: '철근', spec: dk, sub: bi ? `${bi.mass.toFixed(3)} kg/m` : '', unit: 'TON', vals, refs: vals.map(() => null), total };
+        // 이 직경이 쓰인 부위가 모두 fy ≥ 400 이면 H 표기
+        const allH = cats.every((cat, j) => vals[j] == null || fyOfCat(p, cat) >= 400);
+        return { key: `철근|${dk}||TON`, group: '철근', spec: diaLabel(dk, allH ? 400 : 0), sub: bi ? `${bi.mass.toFixed(3)} kg/m` : '', unit: 'TON', vals, refs: vals.map(() => null), total };
     });
     const rows = items.map(r => [r.group, r.spec, r.sub, r.unit, ...r.vals.map(v => (v == null ? '-' : v)), r.total]);
     return { id: 'c-matrix', name: '철근집계', kind: '집계', tab: '공통', cols: cats, items, rows, fig: { type: 'rebar', bi: 0 } };
+}
+
+/**
+ * 강종별 철근수량 총괄집계표 (ACulvert '철근수량 총괄집계표': (SD500) / (SD400) 표마다 직경별 NET · 할증 행).
+ * 강종 = 부위의 항복강도: 접속슬래브 env.fyApproach, 그 외 env.fy.  열 = 본체 / 날개벽 / 접속슬래브 (있는 것만).
+ */
+function rebarGradeSheet(sum, d) {
+    const env = (d && d.env) || {};
+    const fyOf = (cat) => (cat === '접속슬래브' ? +env.fyApproach || +env.fy || 400 : +env.fy || 400);
+    const colOf = (cat) => (BODY_CATS.includes(cat) ? '본체' : cat);
+    const cols = [];
+    const acc = new Map();   // grade → dia → col → { n, g }
+    for (const b of sum.blocks) for (const r of b.rows) {
+        const dk = normDia(r.dia);
+        if (!dk) continue;
+        const col = colOf(r.cat);
+        if (!cols.includes(col)) cols.push(col);
+        const gk = `SD${fyOf(r.cat)}`;
+        if (!acc.has(gk)) acc.set(gk, new Map());
+        const m = acc.get(gk);
+        if (!m.has(dk)) m.set(dk, new Map());
+        const e = m.get(dk).get(col) || { n: 0, g: 0 };
+        e.n += n0(r.weight); e.g += n0(r.weightF) || n0(r.weight);
+        m.get(dk).set(col, e);
+    }
+    const order = ['본체', '날개벽', '접속슬래브'];
+    cols.sort((a, b) => order.indexOf(a) - order.indexOf(b));
+    const items = [];
+    const grades = [...acc.keys()].sort((a, b) => parseInt(b.slice(2)) - parseInt(a.slice(2)));
+    for (const gk of grades) {
+        const m = acc.get(gk);
+        const tN = cols.map(() => 0), tG = cols.map(() => 0);
+        for (const dk of [...m.keys()].sort((a, b) => DIAS.indexOf(b) - DIAS.indexOf(a))) {
+            const vN = cols.map(cl => (m.get(dk).get(cl) || { n: 0 }).n / K);
+            const vG = cols.map(cl => (m.get(dk).get(cl) || { g: 0 }).g / K);
+            vN.forEach((v, i) => { tN[i] += v; tG[i] += vG[i]; });
+            const sN = vN.reduce((a, v) => a + v, 0), sG = vG.reduce((a, v) => a + v, 0);
+            const pct = sN > 0 ? Math.round((sG / sN - 1) * 100) : 0;
+            const nz = (v) => (v ? v : null);
+            const dl = diaLabel(dk, parseInt(gk.slice(2)));
+            items.push({ key: `철근(${gk})|${dk}|NET|TON`, group: `철근 (${gk})`, spec: dl, sub: 'NET', unit: 'TON', vals: vN.map(nz), refs: cols.map(() => null), total: sN });
+            items.push({ key: `철근(${gk})|${dk}|할증|TON`, group: `철근 (${gk})`, spec: dl, sub: `할증 ${pct}%`, unit: 'TON', vals: vG.map(nz), refs: cols.map(() => null), total: sG });
+        }
+        items.push({ key: `철근(${gk})|TOTAL|NET|TON`, group: `철근 (${gk})`, spec: 'TOTAL', sub: 'NET', unit: 'TON', vals: tN.map(v => v || null), refs: cols.map(() => null), total: tN.reduce((a, v) => a + v, 0) });
+        items.push({ key: `철근(${gk})|TOTAL|할증|TON`, group: `철근 (${gk})`, spec: 'TOTAL', sub: '할증 포함', unit: 'TON', vals: tG.map(v => v || null), refs: cols.map(() => null), total: tG.reduce((a, v) => a + v, 0) });
+    }
+    const rows = items.map(r => [r.group, r.spec, r.sub, r.unit, ...r.vals.map(v => (v == null ? '-' : v)), r.total]);
+    return { id: 'c-grade', name: '철근수량 총괄집계표 (강종별)', kind: '집계', tab: '공통', cols, items, rows, fig: { type: 'rebar', bi: 0 } };
 }
 
 // ── 토공 ─────────────────────────────────────────────────────────────
@@ -799,6 +944,27 @@ export function earthSection(p, c, bi, sta) {
     return { ex, g, poly, bands, excArea, structArea, backArea: Math.max(0, excArea - structArea), yB, yG, shoreL: sideH(ex.left), shoreR: sideH(ex.right), sta };
 }
 
+/** 끝단 경사부: 단면 sc(earthSection) 의 상·하단 폭과 깊이, 이격거리·경사비로 연장 */
+function endPiece(c, sc) {
+    const pl = sc.poly;
+    if (!pl || pl.length < 3) return null;
+    const h = sc.yG - sc.yB;
+    if (!(h > 1)) return null;
+    const near = (y) => pl.filter(q => Math.abs(q[1] - y) < 1e-3).map(q => q[0]);
+    const xt = near(sc.yG), xb = near(sc.yB);
+    if (xt.length < 2 || xb.length < 2) return null;
+    const wt = Math.max(...xt) - Math.min(...xt), wb = Math.max(...xb) - Math.min(...xb);
+    const ew = getEarthwork(c);
+    const top = sc.bands[0];
+    const name = top ? top.name : '토사';
+    const slope = n0((ew.slope || {})[name]) || 1;
+    const sd = (sc.ex && (sc.ex.left || sc.ex.right)) || null;
+    if (sd && sd.type === '가시설') return null;
+    const lb = sd ? n0(sd.gap) : 500;
+    const lt = lb + slope * h;
+    return { wt, wb, lt, lb, h, name, vol: (wt * lt + wb * lb) / 2 * h / 1e9 };
+}
+
 function earthBlock(ctx, b) {
     const { p, c, o } = ctx;
     const S = new QSet(`e-b${b.index}`, `블럭${b.index + 1} 토공 산출근거`, '토공', { type: 'earth', bi: b.index, sta: b.sta0 });
@@ -814,19 +980,28 @@ function earthBlock(ctx, b) {
         if (a0 + a1 < 1e-6) continue;
         exc.push(S.add({ group: '터파기', spec: nm, unit: 'm³' }, cap, `(${f3(a0)} + ${f3(a1)}) / 2 x ${Lm}`));
     }
+    // 암거 시·종점 끝단의 종방향 경사부 (ACulvert: (상단폭 × 상단연장 + 하단폭 × 하단연장)/2 × 깊이, 연장 = 이격거리 + 경사비 × 깊이)
+    const endMode = o.earthEnds || '양단';
+    const ends = [];
+    if (endMode !== '없음' && b.index === 0) ends.push(['시점', s0]);
+    if (endMode === '양단' && b.index === ctx.nb - 1) ends.push(['종점', s1]);
+    for (const [lab, sc] of ends) {
+        const pc = endPiece(c, sc);
+        if (!pc) continue;
+        exc.push(S.add({ group: '터파기', spec: pc.name, unit: 'm³' }, `(${lab})`,
+            `(${f3(pc.wt / 1000)} x ${f3(pc.lt / 1000)} + ${f3(pc.wb / 1000)} x ${f3(pc.lb / 1000)}) / 2 x ${f3(pc.h / 1000)}`));
+    }
     const back = S.add({ group: '되메우기', unit: 'm³' }, cap, `(${f3(s0.backArea / 1e6)} + ${f3(s1.backArea / 1e6)}) / 2 x ${Lm}`,
         { text: `{(${f3(s0.excArea / 1e6)} - ${f3(s0.structArea / 1e6)}) + (${f3(s1.excArea / 1e6)} - ${f3(s1.structArea / 1e6)})} / 2 x ${Lm}` });
-    if (exc.length) S.add({ group: '잔토처리', unit: 'm³' }, '(터파기 - 되메우기)', `${exc.map(f3).join(' + ')} - ${f3(back)}`);
+    // 끝단 경사부는 구조물이 없으므로 모두 되메우기
+    let backEnd = 0;
+    for (const [lab, sc] of ends) { const pc = endPiece(c, sc); if (pc) backEnd += S.add({ group: '되메우기', unit: 'm³' }, `(${lab} 끝단 경사부)`, `(${f3(pc.wt / 1000)} x ${f3(pc.lt / 1000)} + ${f3(pc.wb / 1000)} x ${f3(pc.lb / 1000)}) / 2 x ${f3(pc.h / 1000)}`); }
+    if (exc.length) S.add({ group: '잔토처리', unit: 'm³' }, '(터파기 - 되메우기)', `${exc.map(f3).join(' + ')} - ${f3(back)}${backEnd ? ` - ${f3(backEnd)}` : ''}`);
     for (const [side, k] of [['좌측', 'shoreL'], ['우측', 'shoreR']]) {
         if (s0[k] > 0 || s1[k] > 0) S.add({ group: '가시설', spec: 'H-Pile + 토류판', unit: 'm²' }, `(${side})`, `(${m(s0[k])} + ${m(s1[k])}) / 2 x ${Lm}`);
     }
-    // 기초잡석
-    const fr = foundRowOfBlock(c, b.index);
+    // 기초잡석: 일반수량 '잡석채움' 으로 옮김 (ACulvert 와 같게, bodyGeneral)
     const g = s0.g;
-    if (fr.type === '잡석기초' && n0(fr.rubble) > 0) {
-        const W = g.baseX1 - g.baseX0 + 2 * (g.lean ? g.lean.w : 0);
-        S.add({ group: '기초잡석', spec: `t=${n0(fr.rubble)}mm`, unit: 'm³' }, '(기초 하부)', `${m(W)} x ${m(n0(fr.rubble))} x ${Lm}`);
-    }
     // 유출입부 접속판 하부 잡석채움
     if (parapetApplicable(c)) {
         const pr = getParapet(c);
@@ -900,11 +1075,13 @@ export function quantities(p, opts = {}) {
     sheets.push(...rSets);
     const cBody = summarySheet('c-body', `${cname} 철근 집계표`, '공통', rSets.map((s, i) => ({ sheet: s, name: `Block${i + 1}` })), { type: 'rebar', bi: 0 });
     sheets.push(cBody);
-    const cMat = rebarMatrix(sum, o);
+    const cMat = rebarMatrix(sum, o, p);
     sheets.push(cMat);
+    const cGrade = rebarGradeSheet(sum, d);
+    sheets.push(cGrade);
     const cTot = summarySheet('c-total', '공통수량 총괄집계표', '공통', [{ sheet: cBody, name: cname }], { type: 'rebar', bi: 0 });
     sheets.push(cTot);
-    const treeC = [{ id: 'c-body', label: cBody.name, kind: '집계', children: rSets.map(s => ({ id: s.id, label: s.name, kind: '산근' })) }, { id: 'c-matrix', label: '철근집계 (직경 x 부위)', kind: '집계', children: [] }];
+    const treeC = [{ id: 'c-body', label: cBody.name, kind: '집계', children: rSets.map(s => ({ id: s.id, label: s.name, kind: '산근' })) }, { id: 'c-matrix', label: '철근집계 (직경 x 부위)', kind: '집계', children: [] }, { id: 'c-grade', label: cGrade.name, kind: '집계', children: [] }];
 
     // ── 토공 ──
     let eSets = [];

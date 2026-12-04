@@ -21,6 +21,7 @@ import { h, confirmBox } from './dom.js';
 import { CadView } from '../cad/cadView.js';
 import { Drawing } from '../cad/drawing.js';
 import { saveDrawingAsDxf, downloadText } from '../cad/dxfWriter.js';
+import { toggle3d } from './view3dPanel.js';
 
 const screenCache = new Map();
 let current = { id: 'projectInfo', tab: null };
@@ -450,6 +451,7 @@ export function updateTitle() {
 // ── 화면 도구 ─────────────────────────────────────────────────────────
 
 export function viewCommand(cmd) {
+    if (cmd === 'view3d') { const on = toggle3d(); setHint(on ? '3D 보기: 끌어서 회전, 오른쪽 끌기로 이동, 휠로 확대합니다. [3D] 를 다시 누르면 닫힙니다.' : '3D 보기를 닫았습니다.'); return; }
     if (cmd === 'zoomFit') cad.fit();
     else if (cmd === 'zoomIn') cad.zoom(1 / 1.3);
     else if (cmd === 'zoomOut') cad.zoom(1.3);

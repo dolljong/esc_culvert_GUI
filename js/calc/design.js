@@ -40,6 +40,8 @@ export const SITE_CLASSES = [
 ];
 /** 지반종류별 단주기 증폭계수 (근사, 응답변위법 Sv 산정용) */
 export const SITE_FA = { Sa: 0.8, Sb: 1.0, Sc: 1.2, Sd: 1.4, Se: 1.7, Sf: 1.7 };
+/** 장주기 지반계수 (Cv = Fv·A, 도로교 2010 지반종류별 Cv/A, A ≈ 0.11 기준) */
+export const SITE_FV = { Sa: 0.8, Sb: 1.0, Sc: 1.7, Sd: 2.0, Se: 3.2, Sf: 3.2 };
 
 export const LIVE_METHODS = ['상재하중', '이동하중'];
 export const LIVE_KINDS = ['도로', '철도', '사용자상재하중'];
@@ -117,7 +119,7 @@ export const DEFAULT_DESIGN = {
         skew: '고려안함', rigid: true, haunch: true, roadModel: false, traffic: '암거주철근에 직각',
         kvMode: 'Terzaghi 보정식', kvUser: 0, bvDir: '횡방향',
         soil2dStatic: 'Spring', soil2dSeis: 'NLLink', soil3dStatic: 'Spring',
-        kvSoil: '사질토층이 우세한 경우', springGap: 500, wallSpringGap: 500, nlFix: 1000,
+        kvSoil: '사질토와 점성토의 혼합층인 경우', springGap: 500, wallSpringGap: 500, nlFix: 1000,
         hEffTop: true, hEffBot: true, horzCrit: '연단', outerWall: '벽체로 검토', ft: '0.08√fck',
         negMoment: '고려안함', ctcCurve: 'CTC적용', approachShear: '지점에서 d 위치', vcSingle: '1/6√fck',
         minShearWall: true, minShearSlab: true, minShearApp: true, minShearGap: true,
@@ -126,6 +128,13 @@ export const DEFAULT_DESIGN = {
         pileMode: 'COMB', applyR: false, eqDir: '좌측에서 우측으로 재하',
         railK04: false, railLongWidth: false,
         alphaStatic: 1, alphaSeis: 2, exposedWidth: '2.1m', massBuoy: false, anchorFS: 1.2,
+        buoyFriction: '토피구간만', buoyFS: 1.2, bearingMethod: 'Hansen',
+        // 응답변위법 선택사항 (ACulvert 방식은 모두 켬)
+        eqCd: false, eqDampH: 0.2,          // 감쇠율 보정계수 Cd = 1.5/(40h+1) + 0.5
+        eqTsBranch: false,                  // 설계응답스펙트럼 To/Ts 구간 적용 (Ca = Fa·A, Cv = Fv·A)
+        eqInertia: 'a(z)/g',                // 구체 관성력 : 'a(z)/g' | 'KH(1−0.015z)'
+        eqKvDyn: false, eqVsRatio: 0.5,     // 지진시 Kv 를 동적 Ed (Vs = 비율 × Vo) 로
+        eqShearSpring: false, eqLambda: 1 / 3,   // 상부슬래브·측벽 전단스프링 Ks = λ·K
         distBase: '사용철근', pileSoil: false, clayVs: 100,
     },
     ratio: {
@@ -137,7 +146,8 @@ export const DEFAULT_DESIGN = {
     },
     live: {
         method: '상재하중', kind: '도로', std: '도로설계요령', grade: 'DB24', railGrade: 'LS-18',
-        vFactor: 1.0, hLive: true, min10: true, userQ: 10.0,
+        vFactor: 1.0, vAuto: false, hLive: true, min10: true, userQ: 10.0,
+        roadW: 0,           // 이동하중 차도폭 (m), 0 → 암거 연장
     },
     rail: null,       // null → railTrain(live.railGrade)
     wall: {

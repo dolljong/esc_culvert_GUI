@@ -8,7 +8,7 @@ import { num, lbl } from '../ui/cells.js';
 import { h, button, bSelect } from '../ui/dom.js';
 import { Drawing, COLOR, fmtLen } from '../cad/drawing.js';
 import { getSettings, zonesOf, mainBarLayout, getRebarCommon } from '../calc/rebar.js';
-import { horzLayout } from '../calc/rebarHorz.js';
+import { horzLayout, horzMarks } from '../calc/rebarHorz.js';
 import {
     VIEW_OPTS, REF_OPTS, ZONE_ORDER, ZONE_TITLE, getPlan, defaultPlanZones, planPositions, planBarLine, planCover,
 } from '../calc/rebarPlan.js';
@@ -179,7 +179,7 @@ export function planDrawing(p, c, bi, opts = {}) {
     for (const face of ['U', 'L']) {
         const F = hl.faces.find(x => x.member === view && x.face === face);
         if (!F) continue;
-        hn++;
+        hn = horzMarks(hl).no(F);
         for (const dot of F.dots) {
             const v = fr.vOfX(dot.pt[0]);
             const ua = face === 'U' ? fr.uS(v) + cov / fr.sin0 : uMid;
@@ -235,5 +235,100 @@ export function planDrawing(p, c, bi, opts = {}) {
     d.text(uMid, yBot - th * 5.8, `BLOCK ${bi + 1}  ${(VIEW_OPTS.find(o => o.value === view) || {}).label || ''} 철근배치도`, { color: COLOR.WHITE, h: th * 1.1, valign: 'top', layer: 'TEXT' });
     void planCover;
     d.legend = '철근배치';
+    return d;
+}
+
+/**
+ * 벽체 배근도 (정면, x = u 선형방향, y = 단면 높이). ACulvert 구조도 '좌측 벽체 - 1단 (외측 | 내측)'.
+ * 왼쪽 절반 = 첫 면 (외측벽: 외측, 중간벽: 좌측), 오른쪽 절반 = 둘째 면 (내측 / 우측).
+ * member: 'left' | 'right' | 'mid:i'
+ */
+export function wallDrawing(p, c, bi, member) {
+    const P = planPositions(c, bi);
+    const { fr, cov, vref } = P;
+    const g = fr.g;
+    const wall = member === 'left' ? g.walls.find(w => w.kind === 'outer' && w.side === 'L')
+        : member === 'right' ? g.walls.find(w => w.kind === 'outer' && w.side === 'R')
+            : g.walls.filter(w => w.kind === 'mid' && w.floor !== 2)[+member.split(':')[1] || 0];
+    if (!wall) return null;
+    const faces = member === 'left' || member === 'right' ? ['O', 'I'] : ['L', 'R'];
+    const faceName = { O: '외 측', I: '내 측', L: '좌 측', R: '우 측' };
+    const v = fr.vOfX((wall.x0 + wall.x1) / 2);
+    const uA = fr.uS(v), uB = fr.uE(v);
+    const H = g.Htot;
+    const th = Math.max(150, Math.max(uB - uA, H) / 45);
+    const d = new Drawing({ textHeight: th });
+    const cy = { color: COLOR.CYAN, layer: 'CONC' };
+    d.pline([[uA, 0], [uB, 0], [uB, H], [uA, H]], { ...cy, closed: true });
+    // 슬래브 내면 (파선)
+    const yTopIn = g.kind === 'U' ? H : g.LT + g.H;
+    for (const y of [g.LT, ...(g.kind === 'U' ? [] : [yTopIn])]) d.line(uA, y, uB, y, { color: COLOR.GREEN, dash: 'hidden', layer: 'HIDDEN' });
+    const uMid = (uA + uB) / 2;
+    d.line(uMid, -th * 2, uMid, H + th * 2, { color: COLOR.CYAN, dash: 'center', layer: 'CENTER' });
+    d.text(uMid - th, H + th * 0.8, faceName[faces[0]], { color: COLOR.GREEN, h: th, align: 'right', layer: 'TEXT' });
+    d.text(uMid + th, H + th * 0.8, faceName[faces[1]], { color: COLOR.GREEN, h: th, align: 'left', layer: 'TEXT' });
+    // 주철근 (연직, 1단)
+    const lays = {};
+    const layOf = (z) => lays[z] || (lays[z] = mainBarLayout(p, c, bi, { zone: z, members: [member], layers: [1] }));
+    const marks = new Map();
+    const yOf = (s) => Math.max(0, Math.min(H, yTopIn - s));
+    for (const q of P.pos) {
+        const ln = planBarLine(fr, vref, q, cov, cov);
+        if (!ln || v < ln.v0 - 1 || v > ln.v1 + 1) continue;
+        const u = ln.A + ln.k * v;
+        const face = u <= uMid ? faces[0] : faces[1];
+        for (const b of layOf(q.zone).bars.filter(x => x.member === member && x.face === face && x.cycle === q.cycle && x.layer === 1)) {
+            const y0 = yOf(b.sTo), y1 = yOf(b.sFrom);
+            if (!(y1 > y0 + 1)) continue;
+            const du = (b.piece % 2) * th * 0.12;
+            d.line(u + du, y0, u + du, y1, { color: COLOR.MAGENTA, layer: 'REBAR', tip: `${b.mark} ${b.dia}` });
+            const mk = b.mark + (q.zone === 'start' ? '-1' : q.zone === 'end' ? '-2' : '');
+            // 기호선은 가까운 바깥쪽 철근에서: 첫 면은 처음 철근, 둘째 면은 마지막 철근
+            if (!marks.has(mk) || face === faces[1]) marks.set(mk, { pt: [u + du, (y0 + y1) / 2], dia: b.dia, face });
+        }
+    }
+    // 수평(배력)철근
+    const hl = horzLayout(p, c, bi);
+    const hPre = (getRebarCommon(p).marks.horz) || 'D';
+    faces.forEach((face, k) => {
+        const F = hl.faces.find(x => x.member === member && x.face === face);
+        if (!F) return;
+        for (const dot of F.dots) {
+            const y = dot.pt[1];
+            const ua = k === 0 ? uA + cov / fr.sin0 : uMid, ub = k === 0 ? uMid : uB - cov / fr.sin1;
+            if (ub > ua) d.line(ua, y, ub, y, { color: COLOR.MAGENTA, layer: 'REBAR' });
+        }
+        const mid = F.dots[Math.floor(F.dots.length / 2)];
+        if (mid) {
+            const u = k === 0 ? (uA + uMid) / 2 : (uMid + uB) / 2;
+            const q = [u + th * 2, -th * 3.5];
+            d.line(u, mid.pt[1], q[0], q[1] + th * 0.7, { color: COLOR.RED, layer: 'MARK' });
+            d.bubble(q[0], q[1], `${hPre}${horzMarks(hl).no(F)}`, { r: th * 0.7, color: COLOR.RED, textColor: COLOR.GREEN });
+            d.text(q[0] + th, q[1], `${F.dia}${F.f && F.f.ctc ? ` CTC ${F.f.ctc}` : ''}`, { color: COLOR.GREEN, h: th * 0.65, align: 'left', valign: 'middle', layer: 'MARK' });
+        }
+    });
+    // 주철근 기호: 면별로 철근 중앙 높이 순서, 겹치지 않게 간격을 두고 벽 바깥에 수평 인출
+    for (const left of [true, false]) {
+        const list = [...marks].filter(([, m]) => (m.face === faces[0]) === left).sort((x, y) => y[1].pt[1] - x[1].pt[1]);
+        let yPrev = Infinity;
+        list.forEach(([mk, m], i) => {
+            const y = Math.min(m.pt[1], yPrev - th * 2.4);
+            yPrev = y;
+            const x = left ? uA - th * 3 - (i % 2) * th * 2.4 : uB + th * 3 + (i % 2) * th * 2.4;
+            d.line(m.pt[0], m.pt[1], x + (left ? th * 0.8 : -th * 0.8), y, { color: COLOR.RED, layer: 'MARK' });
+            d.bubble(x, y, mk, { r: th * 0.8, color: COLOR.RED, textColor: COLOR.GREEN });
+            d.text(x, y - th * 0.9, m.dia, { color: COLOR.GREEN, h: th * 0.6, valign: 'top', layer: 'MARK' });
+        });
+    }
+    // 치수
+    d.dimH(uA, uB, H, H + th * 3, undefined, { h: th * 0.7 });
+    d.dimV(0, g.LT, uA, uA - th * 1.6, undefined, { h: th * 0.55 });
+    if (g.kind !== 'U') {
+        d.dimV(g.LT, yTopIn, uA, uA - th * 1.6, undefined, { h: th * 0.55 });
+        d.dimV(yTopIn, H, uA, uA - th * 1.6, undefined, { h: th * 0.55 });
+    }
+    const nm = member === 'left' ? '좌 측 벽 체' : member === 'right' ? '우 측 벽 체' : `중 간 벽 체 ${(+member.split(':')[1] || 0) + 1}`;
+    d.text(uMid, -th * 6, `${nm} - 1단`, { color: COLOR.WHITE, h: th * 1.1, valign: 'top', layer: 'TEXT' });
+    d.legend = '벽체배근';
     return d;
 }

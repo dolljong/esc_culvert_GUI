@@ -16,6 +16,7 @@ import {
 } from '../calc/loadHelpers.js';
 import { buoyancyCheck, bearingCheck } from '../calc/buoyancy.js';
 import { getDesign } from '../calc/design.js';
+import { subgrade } from '../calc/frame2d.js';
 import { propTable } from './designCond.js';
 
 const TABS = [
@@ -262,22 +263,11 @@ function foundPopup(ctx) {
     const out = [];
     ch.rows.forEach((r, k) => {
         const cond = checkCondition(ctx.p, ctx.c, k);
-        const bo = r.boring || { layers: [] };
-        const zBase = cond.groundEl - cond.botEl;
-        const lay = (bo.layers || []).find(l => zBase <= +l.dH + 1e-9) || (bo.layers || [])[bo.layers.length - 1] || { N: 30 };
-        const N = Math.min(50, +lay.N || 0);
-        const E0 = 2800 * N;
-        const B = (cond.g.baseX1 - cond.g.baseX0) / 1000;
-        const L = (blocks(ctx.c)[cond.bi] || { length: 10 }).length;
-        const Bv = d.opt.bvDir === '종방향' ? Math.sqrt(B * L) : B;
-        const alpha = +d.opt.alphaStatic || 1;
-        const kv0 = alpha * E0 / 0.3;
-        const ex = /혼합/.test(d.opt.kvSoil) ? -3 / 4 : /점성/.test(d.opt.kvSoil) ? -1 : -1 / 2;
-        const kv = kv0 * Math.pow(Bv / 0.3, ex);
+        // 해석(frame2d)과 같은 함수 — 화면 값과 해석에 쓰인 값이 같다
+        const sg = subgrade(ctx.p, ctx.c, cond);
         out.push(`<< ${r.name} 기초부 설계검토 >>`);
-        out.push(`기초지반: ${lay.name || ''} N = ${N}, E0 = 2800·N = ${E0.toFixed(0)} kN/m²`);
-        out.push(`Kv0 = α·E0/0.3 = ${alpha} × ${E0.toFixed(0)} / 0.3 = ${kv0.toFixed(0)} kN/m³`);
-        out.push(`Bv = ${Bv.toFixed(3)} m (${d.opt.bvDir}), Kv = Kv0·(Bv/0.3)^(${ex}) = ${kv.toFixed(0)} kN/m³ (${d.opt.kvSoil})`);
+        out.push(`기초지반 N = ${sg.N}`);
+        for (const s of sg.lines) out.push(s);
         const b = bearingCheck(ctx.p, ctx.c, k);
         out.push(`지지력: Qa = ${b.qa.toFixed(3)} kN/m², Qmax = ${b.qmax.toFixed(3)} kN/m² → ${b.ok ? 'O.K' : 'N.G'}`);
         out.push('');

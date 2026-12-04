@@ -102,6 +102,18 @@ button { font: inherit; }
 .view-tools:hover { opacity: 1; }
 .view-tools button { min-width: 24px; height: 22px; border: 1px solid #555; background: #222; color: #ddd; cursor: pointer; font-size: 11px; border-radius: 2px; }
 .view-tools button:hover { background: #444; color: #fff; }
+.view-tools button.on { background: #2a5d8f; color: #fff; border-color: #6af; }
+.view3d-host { position: absolute; inset: 0; z-index: 1; background: #1b1e22; }
+.view3d-canvas { display: block; cursor: grab; }
+.view3d-bar { position: absolute; right: 6px; top: 32px; display: flex; gap: 2px; }
+.view3d-bar button { min-width: 30px; height: 22px; border: 1px solid #555; background: #222; color: #ddd; cursor: pointer; font-size: 11px; border-radius: 2px; }
+.view3d-bar button:hover { background: #444; color: #fff; }
+.view3d-legend { position: absolute; left: 8px; top: 6px; color: #dde; font-size: 12px; background: rgba(0,0,0,.35); padding: 4px 8px; border-radius: 3px; max-width: 45%; }
+.view3d-legend label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
+.view3d-legend .v3-title { font-weight: bold; color: #9fd; margin-bottom: 2px; }
+.view3d-legend .v3-sw { display: inline-block; width: 12px; height: 10px; border: 1px solid #000; }
+.view3d-legend .v3-warn { color: #fc6; }
+.view3d-legend .v3-help { color: #999; margin-top: 3px; font-size: 11px; }
 .view-legend { position: absolute; left: 8px; top: 6px; color: #9fd; font-size: 12px; pointer-events: none; white-space: pre; text-shadow: 0 0 2px #000; }
 
 /* ── 다이얼로그 (항목별 세부 입력창) ─────────────────── */

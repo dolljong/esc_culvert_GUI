@@ -57,7 +57,7 @@ export function defaultHaunchRebar(g) {
 }
 
 export function defaultBracketRebar() {
-    const side = () => ({ dia: 'D16', c1: true, c2: false, sDia: 'D16', n: 2, S: [266.863, 320], mainN: 4, horz: false });
+    const side = () => ({ dia: 'D16', c1: true, c2: false, sDia: 'D16', n: 2, S: [150, 150], mainN: 4, horz: false });
     return { L: side(), R: side() };
 }
 

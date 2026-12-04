@@ -7,7 +7,7 @@
 // buildWallReport(p, c, wingId, opts) → Promise<report | { error }>
 //   report = { title, project, checks:[], checkNames:[name], toc, chapters, figures, html, ok }
 
-import { reportHtml } from './report.js';
+import { reportHtml, hBlocks } from './report.js';
 import { Drawing } from '../cad/drawing.js';
 import { WING_KEYS, WING_NAMES, installedWings } from './wingGeom.js';
 
@@ -143,7 +143,7 @@ export async function buildWallReport(p, c, wingId, opts = {}) {
                 }
             }
         } catch (e) { B.push({ t: 'note', text: `[${meta.title}] 출력 오류: ${e.message}` }); }
-        return { id: meta.id, no: i + 1, title: meta.title, subs, blocks: B };
+        return { id: meta.id, no: i + 1, title: meta.title, subs, blocks: hBlocks(B, +P.fy || 0) };
     });
     const report = {
         title: `${c.name || ''} ${r.name} 구조계산서`.trim(), project: (p.info && p.info.projectName) || '',

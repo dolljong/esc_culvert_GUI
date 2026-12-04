@@ -14,7 +14,7 @@ import { DIAS, mainBarLayout, coverOf, pointAt, getSettings, spansOf } from '../
 import { horzCheck } from '../calc/rebarCheck.js';
 import { loadFrame, memberForces } from '../calc/rebarForces.js';
 import {
-    HORZ_OPTS, defaultHorzSet, getHorzSet, horzMembers, defaultHorzFace, getHorzFace, horzLayout, horzAsAt,
+    HORZ_OPTS, defaultHorzSet, getHorzSet, horzMembers, defaultHorzFace, getHorzFace, horzLayout, horzAsAt, horzMarks,
 } from '../calc/rebarHorz.js';
 import { ensure, ensureSettings, liveModal, sameBlockPopup, sameKindBlocks } from './rebarSet.js';
 
@@ -36,7 +36,7 @@ function memberOf(ctx, tab) {
     return { g, mem: horzMembers(g).find(m => m.key === tab) || horzMembers(g)[0] };
 }
 
-const segLabel = (mem, f) => (mem.kind === 'slab' ? (f.key === 'U' ? 'U' : 'L') : (f.key === 'O' ? 'O' : 'I'));
+const segLabel = (mem, f) => (mem.kind === 'slab' ? (f.key === 'U' ? 'U' : 'L') : /^mid(U)?:/.test(mem.key) ? f.key : (f.key === 'O' ? 'O' : 'I'));
 
 /** 면 데이터를 (없으면 기본값으로) 저장하고 경로 반환 */
 function facePath(ctx, member, face) {
@@ -166,7 +166,7 @@ export default {
                 if (!F) return;
                 chainFor(d, F, mem, fc, st, hl.g);
                 // 기호 (D1, D2 …)
-                const no = fi + 1 + (['top', 'mid', 'bottom', 'left', 'right'].indexOf(mem.key)) * 2;
+                const no = horzMarks(hl).no(F);          // 기호 번호 (재료표·도면과 같음)
                 const pick = F.dots.filter(x => !x.extra);
                 if (pick.length) {
                     const a = pick[Math.floor(pick.length / 3)].pt;
@@ -263,7 +263,7 @@ function settingsPopup(ctx) {
         const roadOn = !!(ctx.c.cross && (ctx.c.cross.all || (ctx.c.cross.cells || []).some(x => x && x.use)));
         const dias = h('fieldset', { style: { margin: '4px', padding: '4px 8px' } }, [h('legend', {}, '수평철근 직경')]);
         const grid = h('div', { style: { display: 'grid', gridTemplateColumns: 'auto auto auto auto', gap: '4px 10px', alignItems: 'center' } });
-        for (const [k, t, dis] of [['top', '상부슬래브', g.kind === 'U'], ['bottom', '하부슬래브', false], ['outerWall', '외측벽체', false], ['innerWall', '내측벽체', false], ['mid', '중간슬래브', g.kind !== 'DOUBLE'], ['road', '차도부', !roadOn]]) {
+        for (const [k, t, dis] of [['top', '상부슬래브', g.kind === 'U'], ['bottom', '하부슬래브', false], ['outerWall', '외측벽체', false], ['innerWall', '내측벽체 (중간벽)', !horzMembers(g).some(m => /^mid(U)?:/.test(m.key))], ['mid', '중간슬래브', g.kind !== 'DOUBLE'], ['road', '차도부', !roadOn]]) {
             grid.appendChild(h('span', {}, t));
             grid.appendChild(bSelect(`${sp}.dia.${k}`, DIAS, { disabled: dis }));
         }

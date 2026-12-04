@@ -244,7 +244,7 @@ function renderBracket(el, ctx) {
                 store.transact(() => { store.set(`${b}.n`, n); store.set(`${b}.S`, S); });
             }, { options: CNT(6), hint: '폐합스터럽 구간수 (S1..Sn 생성)' }),
         ];
-        for (let i = 0; i < nS; i++) cells.push(i < (v.n || 0) ? num(`${b}.S.${i}`, { dec: 3, hint: `S${i + 1}: 브래킷 상단에서의 거리 (mm)` }) : dash());
+        for (let i = 0; i < nS; i++) cells.push(i < (v.n || 0) ? num(`${b}.S.${i}`, { dec: 3, hint: i ? `S${i + 1}: ${i}단 ~ ${i + 1}단 폐합스터럽 간격 (mm)` : 'S1: 브래킷 상단 ~ 1단 폐합스터럽 (mm)' }) : dash());
         cells.push(custom('select', () => v.mainN, (x) => store.set(`${b}.mainN`, +x), { options: CNT(10), hint: '종방향으로 폐합스터럽이 감싸는 주철근 수' }));
         cells.push(chk(`${b}.horz`, { hint: '브래킷 수평철근 배치' }));
         return { head: [{ t }], cells };

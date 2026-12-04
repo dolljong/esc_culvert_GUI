@@ -60,6 +60,8 @@ function envAt(res, group, x, which, state) {
     return pick(v, which);
 }
 
+const isSlabGroup = (grp) => grp === 'top' || grp === 'bottom' || grp === 'mid' || grp === 'middle';
+
 /** 부재군 길이 (m) */
 function groupLength(g, group) {
     const ax = frameAxes(g);
@@ -82,6 +84,8 @@ export function memberForces(p, c, bi, opts = {}) {
     for (const grp of groups) {
         if (g.kind === 'U' && grp === 'top') continue;
         const L = groupLength(g, grp);
+        // 사각 경사지간 해석: 슬래브 좌표는 해석 좌표 = 단면 좌표 × k
+        const ks = isSlabGroup(grp) && res.skew && res.skew.k > 1 ? res.skew.k : 1;
         const pts = [];
         const n = 24;
         const xs = [];
@@ -91,12 +95,12 @@ export function memberForces(p, c, bi, opts = {}) {
             let st = [];
             try { st = res.stations(grp === 'mid' ? 'middle' : grp) || []; } catch { st = []; }
             const eps = 1e-6 * Math.max(L, 1);
-            for (const s of st) if (s > eps && s < L - eps) xs.push(s - eps, s + eps);
+            for (const s0 of st) { const s = s0 / ks; if (s > eps && s < L - eps) xs.push(s - eps, s + eps); }
         }
         xs.sort((a, b) => a - b);
         for (const x of xs) {
             let v = null;
-            try { v = envAt(res, grp, x, which, opts.state); } catch { v = null; }
+            try { v = envAt(res, grp, x * ks, which, opts.state); } catch { v = null; }
             if (v != null) pts.push([x, v]);
         }
         if (pts.length > 1) out.push({ group: grp, pts });
@@ -110,7 +114,8 @@ export function momentAt(p, c, bi, pos, state = '평상시') {
     const res = analysis(p, c, bi);
     if (!res) return null;
     try {
-        const v = envAt(res, pos.group, pos.x, 'M', state);
+        const ks = isSlabGroup(pos.group) && res.skew && res.skew.k > 1 ? res.skew.k : 1;
+        const v = envAt(res, pos.group, pos.x * ks, 'M', state);
         return v == null ? null : Math.abs(v);
     } catch { return null; }
 }
