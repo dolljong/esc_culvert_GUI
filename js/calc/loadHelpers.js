@@ -23,6 +23,7 @@ import { elevationAt, interpTable } from './alignment.js';
 import { boringAt, layerAt } from './ground.js';
 import { getDesign } from './design.js';
 import { columnFactor } from './columnsGeom.js';
+import { stationCulvert } from './profileGeom.js';
 
 export const PAVE_LAYERS = [
     { name: '표층', on: false, t: 150, gamma: 23.0 },
@@ -169,6 +170,9 @@ export function checkCondition(p, c, k = 0, purpose = 'calc') {
     const sta = +row.sta || 0;
     const nb = blocks(c).length;
     const bi = Math.max(0, Math.min(nb - 1, row.block | 0));
+    // 지하차도: 검토 Station 의 종단 높이 단면 (profileGeom.stationCulvert)
+    const cs = stationCulvert(p, c, bi, sta);
+    c = cs;
     const s = structureEl(p, c, sta, bi);
     const G = groundElAt(p, c, sta);
     const auto = autoCover(p, c, sta, bi);
@@ -196,7 +200,7 @@ export function checkCondition(p, c, k = 0, purpose = 'calc') {
         row, name: row.name, sta, bi, g: s.g, groundEl, topEl, botEl, cover, gwOn, gwlEl: gwOn ? gwlEl : -1e9,
         gwlElRaw: gwlEl, autoGround: G,
         mortar: (+row.mortar || 0) / 1000, pave: usePave ? pv : { t: 0, q: 0, lines: [], label: '' },
-        user, surcharge, d,
+        user, surcharge, d, cs, station: cs.__station || null,
     };
 }
 

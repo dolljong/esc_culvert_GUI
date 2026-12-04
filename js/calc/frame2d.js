@@ -167,6 +167,7 @@ export function analyze(p, c, checkIndex = 0, opts = {}) {
     if (cache.size > 30) cache.clear();
 
     const cond = checkCondition(p, c, k, 'calc');
+    if (cond.cs) c = cond.cs;      // 지하차도: 검토 위치 종단 높이 단면
     const d = getDesign(p);
     // 사각암거 경사지간: 수평 치수를 1/sinθ 배 한 단면으로 해석 (지반반력계수·검토조건은 원래 단면)
     const sk = skewFactor(c, cond.bi, d.opt.skew);

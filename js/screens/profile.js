@@ -20,46 +20,13 @@ import { elevationAt, interpTable } from '../calc/alignment.js';
 import { sectionGeom } from '../calc/sectionGeom.js';
 import { newPlanDrawing } from '../draw/planDraw.js';
 import { sectionPath } from './section.js';
+import { zoneBlocks, baseEl, planEl, secHeight, defaultProfile, topEl, blockHeights } from '../calc/profileGeom.js';
+export { defaultProfile, blockHeights };
 
 const K = 1000;
 const r3 = (v) => Math.round(v * 1000) / 1000;
 
 // ── 구간/조회 ─────────────────────────────────────────────────────────
-
-/** U-Type 구간 블록 목록: start = 첫 BOX 이전, end = 그 이후의 U-Type */
-function zoneBlocks(c, which) {
-    const z = (c.zones || []);
-    const bl = blocks(c);
-    const firstBox = bl.findIndex(b => (z[b.index] || 'BOX구간') !== 'U-Type');
-    if (which === 'box') return bl.filter(b => (z[b.index] || 'BOX구간') !== 'U-Type').map(b => b.index);
-    if (which === 'start') return bl.filter(b => z[b.index] === 'U-Type' && (firstBox < 0 || b.index < firstBox)).map(b => b.index);
-    return bl.filter(b => z[b.index] === 'U-Type' && firstBox >= 0 && b.index > firstBox).map(b => b.index);
-}
-
-function baseEl(p, sta) { return elevationAt(p.alignment.vip, sta); }
-function planEl(p, sta) { return interpTable(p.alignment.groundLine, sta); }
-
-/** 블록 단면의 기본 높이 (m): U = H1+H2+H3, BOX = H */
-function secHeight(c, bi) {
-    const s = sectionOf(c, bi);
-    if (sectionKind(c, bi) === 'U') return ((+s.H1 || 0) + (+s.H2 || 0) + (+s.H3 || 0)) / K;
-    return (+s.H || 0) / K;
-}
-
-export function defaultProfile(p, c) {
-    const st = jointStations(c);
-    const bl = blocks(c);
-    const z = c.zones || [];
-    const joints = st.map((s, j) => {
-        // 이음에 접한 U 블록 높이
-        const bi = z[j] === 'U-Type' ? j : (z[j - 1] === 'U-Type' ? j - 1 : null);
-        const hh = bi != null ? secHeight(c, bi) : 3.0;
-        const t = r3(baseEl(p, s) + hh);
-        return { topL: t, topR: t, autoL: false, autoR: false };
-    });
-    const box = bl.map(b => (z[b.index] === 'U-Type' ? null : { top: [r3(baseEl(p, b.sta0) + secHeight(c, b.index)), r3(baseEl(p, b.sta1) + secHeight(c, b.index))] }));
-    return { shape: 'straight', autoTop: false, sameLR: true, joints, box };
-}
 
 function ensure(ctx) {
     const c = ctx.c;
@@ -77,41 +44,6 @@ function ensure(ctx) {
     }
     if (fix) store.set(`${ctx.cp}.profile`, pr, { record: false, silent: true });
     return c.profile;
-}
-
-/** U 구간 이음 j 의 벽체 상단 EL (자동EL / 상단EL 자동계산 반영) */
-function topEl(p, c, pr, joints, j, side) {
-    const st = jointStations(c);
-    const key = side === 'R' && !pr.sameLR ? 'R' : 'L';
-    const own = (k) => {
-        if (pr.autoTop) return r3(planEl(p, st[k]));
-        return +pr.joints[k][`top${key}`] || 0;
-    };
-    const isAuto = (k) => k !== joints[0] && k !== joints[joints.length - 1] && pr.joints[k][`auto${key}`];
-    if (!isAuto(j) || pr.autoTop) return own(j);
-    let a = j, b = j;
-    while (a > joints[0] && isAuto(a)) a--;
-    while (b < joints[joints.length - 1] && isAuto(b)) b++;
-    const t = (st[j] - st[a]) / ((st[b] - st[a]) || 1);
-    return own(a) + (own(b) - own(a)) * t;
-}
-
-/** 블록별 벽체 높이 (m) [시점면, 종점면] */
-export function blockHeights(p, c, bi) {
-    const pr = c.profile || defaultProfile(p, c);
-    const st = jointStations(c);
-    const z = c.zones || [];
-    if (z[bi] === 'U-Type') {
-        const which = zoneBlocks(c, 'start').includes(bi) ? 'start' : 'end';
-        const zb = zoneBlocks(c, which);
-        const joints = [zb[0], ...zb.map(b => b + 1)];
-        const hL = [topEl(p, c, pr, joints, bi, 'L') - baseEl(p, st[bi]), topEl(p, c, pr, joints, bi + 1, 'L') - baseEl(p, st[bi + 1])];
-        const hR = [topEl(p, c, pr, joints, bi, 'R') - baseEl(p, st[bi]), topEl(p, c, pr, joints, bi + 1, 'R') - baseEl(p, st[bi + 1])];
-        return { L: hL, R: hR };
-    }
-    const bx = (pr.box || [])[bi] || { top: [baseEl(p, st[bi]) + secHeight(c, bi), baseEl(p, st[bi + 1]) + secHeight(c, bi)] };
-    const hh = [bx.top[0] - baseEl(p, st[bi]), bx.top[1] - baseEl(p, st[bi + 1])];
-    return { L: hh, R: hh };
 }
 
 /** 종단 높이 → 블록 단면 (U: H2, BOX: H) */

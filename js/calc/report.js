@@ -179,7 +179,9 @@ function chSection(rep, doc, x) {
         ['지반고 EL', f3(cond.groundEl)], ['구조물 상단 EL', f3(cond.topEl)], ['구조물 하단 EL', f3(cond.botEl)],
         ['토피 (m)', f3(cond.cover)], ['지하수위 EL', cond.gwOn ? f3(cond.gwlEl) : '고려하지 않음'],
         ['포장', cond.pave && cond.pave.label ? `${cond.pave.label} t = ${f3(cond.pave.t)} m, q = ${f3(cond.pave.q)} kN/m²` : '-'],
+        ...(cond.station ? [['종단 높이 (이 위치)', `${f0(cond.station.H)} mm (종단 제원 보간${cond.station.asym ? `, 좌 ${f3(cond.station.L)} / 우 ${f3(cond.station.R)} m 중 큰 값` : ''})`]] : []),
     ]);
+    if (cond.station) doc.note('지하차도 종단 제원에 따라 이 검토단면은 블록 최대 높이가 아닌 해당 Station 의 높이로 해석한다.');
 }
 
 // ── 3. 하중산정 ─────────────────────────────────────────────────────
