@@ -36,7 +36,7 @@
 //     temp: { on, dT, gradOn, grad, shrinkOn, shrink, shrinkBottom, tempBottom },
 //     itemOver: {key: 'Hv'}, over: {key: items[]}, user: [{key, name, cat, item, items[]}] }
 
-import { getDesign, isLsd, culvertK, K0, KaRankine, KaeMO, seisFor, DB_WHEEL, SITE_FA, SITE_FV } from './design.js';
+import { getDesign, isLsd, culvertK, K0, KaRankine, KaeMO, seisFor, DB_WHEEL, SITE_FA, SITE_FV, kdsAmp, kdsSiteOf } from './design.js';
 import { checkCondition, frameModel, haunchArea } from './loadHelpers.js';
 import { isMoving, movingLive } from './movingLoad.js';
 import { culvertLength } from '../core/model.js';
@@ -178,6 +178,7 @@ export function responseDisp(d, cond, kind = 'BOX') {
     const layers = (bo.layers || []).length ? bo.layers : [{ soil: '사질토', N: 15, gamma: 19, dH: H }];
     const nu = +d.env.nuS || 0.4;
     const dyn = !!(d.opt && d.opt.eqKvDyn);
+    const kds = isLsd(d);   // 한계상태설계법 → KDS 17 10 00 (2018) 지진계수·설계응답스펙트럼
     const vsRatio = dyn ? (+d.opt.eqVsRatio > 0 ? +d.opt.eqVsRatio : 0.5) : 1;
     const alphaE = dyn ? (+d.opt.alphaSeis || 2) : 1;
     let z = 0, sumT = 0, sumG = 0;
@@ -193,7 +194,7 @@ export function responseDisp(d, cond, kind = 'BOX') {
         const gam = +l.gamma || 19;
         const Gd = gam / G_ACC * Vsd * Vsd;
         const Ed = 2 * (1 + nu) * Gd;
-        const Tgi = 4 * h / Vo;
+        const Tgi = 4 * h / (kds ? Vsd : Vo);   // KDS 17 10 00: 설계 전단파속도 Vs 로
         sumT += Tgi;
         sumG += gam * h;
         out.push({ no: i + 1, name: l.name || `층${i + 1}`, soil: l.soil, z0: z, z1: bot, h, N: +l.N || 0, user: +l.vs > 0, gamma: gam, Vo, Vs: Vsd, Gd, Ed, Tgi });
@@ -210,6 +211,7 @@ export function responseDisp(d, cond, kind = 'BOX') {
     }
     const Tg0 = sumT;
     const Tg = Tg0 * (+s.tgFactor || 1);
+    if (kds) return responseDispKds(d, s, cu, H, nu, dyn, vsRatio, out, at, Tg0, Tg, lines);
     const Vs = 4 * H / Tg;
     const gamAvg = sumG / H;
     const Gm = gamAvg / G_ACC * Vs * Vs;
@@ -242,6 +244,58 @@ export function responseDisp(d, cond, kind = 'BOX') {
     const acc = (zz) => (2 * Math.PI / Tg) ** 2 * u(zz);
     lines.unshift(`응답변위법: 기반면 깊이 H = ${f3(H)} m, 지진가속도계수 A = ${s.A}, 지반종류 ${cu.site} (Fa = ${Fa}), 포아송비 ν = ${nu}`);
     return { H, Tg0, Tg, Vs, G: Gm, E0, Sv, Sa, A: s.A, Fa, Ca, Cv, Ts, To, Cd, vsRatio, dyn, alphaE, layers: out, at, Gat, u, tau, acc, lines };
+}
+
+/**
+ * KDS 17 10 00 (2018) 응답변위법 지진계수 (ACulvert 한계상태 '하중계산(지진시)'):
+ *   S = Z·I, 기반면 지반종류(입력) Fa·Fv 를 S 로 보간 → Ts = Fv/(2.5Fa), To = 0.2Ts, TL = 3.0 s
+ *   Cd = [6.42/(1.42 + ξ)]^0.48 (T ≥ To, ξ % : 붕괴방지 20, 기능수행 10), 0 ~ To 는 1.0 에서 직선보간
+ *   Sa = 2.5·Fa·S·(0.4 + 0.6T/To) | 2.5·Fa·S | Fv·S/T | Fv·S·TL/T² (× Cd × g)
+ *   지표면 지반종류 = 기반암 깊이 H·토층평균 Vo 로 분류 → KH = S·Fa(지표), 관성력 Cu = 1 − (KH − S)/(KH·H)·z
+ */
+function responseDispKds(d, s, cu, H, nu, dyn, vsRatio, out, at, Tg0, Tg, lines) {
+    const S = s.A;
+    const cls = cu.siteKds || 'S4';
+    const { Fa, Fv } = kdsAmp(cls, S);
+    const Ts = Fv / (2.5 * Fa), To = 0.2 * Ts, TL = 3.0;
+    const xi = s.perf === '기능수행' ? 10 : 20;
+    const CdL = Math.pow(6.42 / (1.42 + xi), 0.48);
+    const Cd = Tg >= To ? CdL : 1 + (CdL - 1) * Tg / To;
+    const SDS = 2.5 * Fa * S, SD1 = Fv * S;
+    let SaG, saTxt;
+    if (Tg < To) { SaG = SDS * (0.4 + 0.6 * Tg / To); saTxt = `T < To : Sa = 2.5·Fa·S·(0.4 + 0.6T/To) × Cd × g`; }
+    else if (Tg <= Ts) { SaG = SDS; saTxt = `To ≤ T ≤ Ts : Sa = 2.5 × Fa × S × Cd × g = 2.5 × ${f3(Fa)} × ${f3(S)} × ${f3(Cd)} × ${G_ACC}`; }
+    else if (Tg <= TL) { SaG = SD1 / Tg; saTxt = `Ts ≤ T < TL : Sa = Fv × S / T × Cd × g = ${f3(Fv)} × ${f3(S)} / ${f3(Tg)} × ${f3(Cd)} × ${G_ACC}`; }
+    else { SaG = SD1 * TL / (Tg * Tg); saTxt = `T ≥ TL : Sa = Fv × S × TL / T² × Cd × g`; }
+    const Sa = SaG * Cd * G_ACC;
+    const Sv = Sa * Tg / (2 * Math.PI);
+    // 지표면 지반분류 (토층평균 Vo = Σdi / Σ(di/Voi))
+    const sumH = out.reduce((a, L) => a + L.h, 0), sumHV = out.reduce((a, L) => a + L.h / L.Vo, 0);
+    const VoAvg = sumHV > 0 ? sumH / sumHV : 0;
+    const clsS = kdsSiteOf(H, VoAvg);
+    const FaS = kdsAmp(clsS, S).Fa;
+    const KH = S * FaS;
+    lines.push(`2) 고유주기 : TG' = Σ 4Hi / Vsi (Vsi = 설계 전단파속도 ${vsRatio}·Vo)`);
+    for (const L of out) lines.push(`    ${L.name} : Hi = ${f3(L.h)} m, Vsi = ${L.Vs.toFixed(1)} m/s → 4 × ${f3(L.h)} / ${L.Vs.toFixed(1)} = ${f3(L.Tgi)} s`);
+    lines.push(`  TG' = ${f3(Tg0)} s, T = ${s.tgFactor} × TG' = ${f3(Tg)} s`);
+    lines.push(`3) 지진계수 (KDS 17 10 00) : S = Z × I = ${f3(s.zoneFactor)} × ${f3(s.riskFactor)} = ${f3(S)}, 기반면 지반종류 ${cls} → Fa = ${f3(Fa)}, Fv = ${f3(Fv)}`);
+    lines.push(`  통제주기 Ts = Fv / (2.5 × Fa) = ${f3(Fv)} / (2.5 × ${f3(Fa)}) = ${f3(Ts)} s, To = 0.2 × Ts = ${f3(To)} s, TL = ${TL.toFixed(1)} s`);
+    lines.push(`  감쇠율 보정계수 (ξ = ${xi}%) : Cd = (6.42 / (1.42 + ${xi}))^0.48 = ${f3(CdL)}${Tg < To ? ` → T < To 직선보간 ${f3(Cd)}` : ''}`);
+    lines.push(`4) 가속도 응답스펙트럼 : ${saTxt} = ${f3(Sa)} m/s²`);
+    lines.push(`5) 속도 응답스펙트럼 : Sv = T / 2π × Sa = ${f3(Tg)} / 2π × ${f3(Sa)} = ${f3(Sv)} m/s`);
+    lines.push(`  지표면 지반종류 : 토층평균 Vo = Σdi / Σ(di/Voi) = ${f3(sumH)} / ${sumHV.toFixed(6)} = ${VoAvg.toFixed(1)} m/s, 기반암 깊이 ${f3(H)} m → ${clsS} (Fa = ${f3(FaS)})`);
+    lines.push(`  설계 수평 지진계수 KH = S × Fa = ${f3(S)} × ${f3(FaS)} = ${f3(KH)}`);
+    lines.unshift(`응답변위법 (KDS 17 10 00): 기반면 깊이 H = ${f3(H)} m, S = ${f3(S)}, 기반면 지반종류 ${cls}, 포아송비 ν = ${nu}`);
+    const u = (zz) => 2 / (Math.PI ** 2) * Sv * Tg * Math.cos(Math.PI * zz / (2 * H));
+    const Gat = (zz) => at(zz).Gd;
+    const tau = (zz) => Gat(zz) / (Math.PI * H) * Sv * Tg * Math.sin(Math.PI * zz / (2 * H));
+    const acc = (zz) => (2 * Math.PI / Tg) ** 2 * u(zz);
+    const alphaE = dyn ? (+d.opt.alphaSeis || 2) : 1;
+    const Cu = (zz) => Math.max(0, 1 - (KH - S) / (KH * H) * zz);
+    return {
+        H, Tg0, Tg, Vs: VoAvg * vsRatio, G: Gat(H / 2), E0: at(H / 2).Ed, Sv, Sa, A: S, Fa, Fv, Ca: KH, Cv: SD1, Ts, To, TL, Cd, xi,
+        vsRatio, dyn, alphaE, layers: out, at, Gat, u, tau, acc, lines, kds: true, S, KH, Cu, cls, clsS, FaS, VoAvg,
+    };
 }
 
 /** 이동하중 산정용 단면 정보: 설계유효지간 = 최대 (내공폭 + 평균 벽두께), 구조물 폭, 차도폭 자동값(암거 연장) */
@@ -551,13 +605,15 @@ export function loadCases(p, c, checkIndex = 0) {
         if (method === '응답변위법') {
             const rd = responseDisp(d, cond, kind);
             const Hs = mm(g.Htot);
-            const zB = Gel - botEl, zT = Gel - topEl;
+            // KDS (ACulvert 한계상태): 상·하부슬래브 심도는 부재 중심선, 그 외에는 외면
+            const zB = rd.kds ? zOfY(0) : Gel - botEl;
+            const zT = rd.kds && hasTop ? zOfY(fm.group('top').y) : Gel - topEl;
             // 측벽 지반반력계수 Kh = 1/0.3·α·E·(H/0.3)^(-3/4) — 동적 Ed 면 지층별 (α = 지진시 α), 아니면 평균 E0 (α = 1)
             const khOf = (L) => 1 / 0.3 * rd.alphaE * (rd.dyn ? L.Ed : rd.E0) * Math.pow(Math.max(0.3, Hs) / 0.3, -0.75);
             const wallLayers = rd.layers.filter(L => L.z1 > zT + 1e-9 && L.z0 < zB - 1e-9);
             const khMid = khOf(rd.at((zT + zB) / 2));
             const khAt = (zz) => khOf(rd.at(zz));
-            const inertiaKH = /KH/.test(d.opt.eqInertia || '');
+            const inertiaKH = !rd.kds && /KH/.test(d.opt.eqInertia || '');
             for (const dirLR of dirs) {
                 const sg = dirLR === 'L' ? 1 : -1;
                 const items = [];
@@ -573,9 +629,19 @@ export function loadCases(p, c, checkIndex = 0) {
                     text.push(`  Kh = E0/0.3 × (H/0.3)^(-3/4) = ${rd.E0.toFixed(0)}/0.3 × (${f3(Hs)}/0.3)^(-3/4) = ${khMid.toFixed(0)} kN/m³, Kss = Kh/3 = ${(khMid / 3).toFixed(0)} kN/m³`);
                 }
                 const uB = rd.u(zB);
+                const nSeg = rd.kds ? 6 : 1;   // ACulvert: 측벽 6 분할 절점값
                 for (const w of outerWalls) {
                     const fn = (y) => sg * khAt(zOfY(y)) * (rd.u(zOfY(y)) - uB);
-                    items.push(...wallItems(w.id, w.L, fn, [], 'x'));
+                    items.push(...wallItems(w.id, w.L, fn, Array.from({ length: nSeg - 1 }, (_, k) => w.L * (k + 1) / nSeg), 'x'));
+                }
+                if (rd.kds && hasTop) {
+                    // 상부슬래브 지반변위 하중 Po = Ksb × (U(zU) − U(zB)), Ksb = Kv/3, Kv = 1/0.3·α·Ed·(Bv/0.3)^(-3/4), Bv = √(B×B)
+                    const Bv = Math.max(0.3, Bo), Lt = rd.at(zT);
+                    const kv = 1 / 0.3 * rd.alphaE * Lt.Ed * Math.pow(Bv / 0.3, -0.75), ksb = kv / 3;
+                    const Po = ksb * (rd.u(zT) - uB);
+                    items.push({ target: 'top', kind: 'dist', w1: +(sg * Po).toFixed(4), w2: +(sg * Po).toFixed(4), dir: 'x' });
+                    text.push(`6-1) 상부슬래브 지반반력계수 : Bv = √(B × B) = ${f3(Bv)} m, Kv = 1/0.3 × ${rd.alphaE} × ${Lt.Ed.toFixed(1)} × (${f3(Bv)}/0.3)^(-3/4) = ${kv.toFixed(2)} kN/m³, Ksb = Kv/3 = ${ksb.toFixed(2)} kN/m³`);
+                    text.push(`  상부슬래브 지반변위 하중 Po = Ksb × (U(zU) − U(zB)) = ${ksb.toFixed(2)} × (${rd.u(zT).toFixed(6)} − ${uB.toFixed(6)}) = ${f3(Po)} kN/m²`);
                 }
                 text.push(`7) 지반변위 : U(z) = 2/π² × Sv × TG × cos(πz / 2H), 상부슬래브 심도 zU = ${f3(zT)} m, 하부슬래브 심도 zB = ${f3(zB)} m`);
                 text.push(`  U(zU) = 2/π² × ${f3(rd.Sv)} × ${f3(rd.Tg)} × cos(π × ${f3(zT)} / (2 × ${f3(rd.H)})) = ${(rd.u(zT)).toFixed(6)} m`);
@@ -590,23 +656,32 @@ export function loadCases(p, c, checkIndex = 0) {
                 const tU = rd.tau(zT), tB = rd.tau(zB), tS = (tU + tB) / 2;
                 if (hasTop) items.push({ target: 'top', kind: 'dist', w1: +(sg * tU).toFixed(4), w2: +(sg * tU).toFixed(4), dir: 'x' });
                 items.push({ target: 'bottom', kind: 'dist', w1: +(-sg * tB).toFixed(4), w2: +(-sg * tB).toFixed(4), dir: 'x' });
-                if (outerWalls[0]) items.push({ target: 'left', kind: 'dist', w1: +(-sg * tS).toFixed(4), w2: +(-sg * tS).toFixed(4), dir: 'gravity' });
-                if (outerWalls[1]) items.push({ target: 'right', kind: 'dist', w1: +(sg * tS).toFixed(4), w2: +(sg * tS).toFixed(4), dir: 'gravity' });
+                // 측벽 주면전단력: 상·하부슬래브 전단(좌→우: 상부 +x, 하부 −x)의 짝힘과 평형 → 좌측벽 ↓, 우측벽 ↑ (ACulvert COLMS)
+                if (outerWalls[0]) items.push({ target: 'left', kind: 'dist', w1: +(sg * tS).toFixed(4), w2: +(sg * tS).toFixed(4), dir: 'gravity' });
+                if (outerWalls[1]) items.push({ target: 'right', kind: 'dist', w1: +(-sg * tS).toFixed(4), w2: +(-sg * tS).toFixed(4), dir: 'gravity' });
                 text.push(`9) 주면 전단력 τ(z) = Gd / (πH) × Sv × TG × sin(πz / 2H)`);
                 text.push(`  τU = ${rd.Gat(zT).toFixed(1)} / (π × ${f3(rd.H)}) × ${f3(rd.Sv)} × ${f3(rd.Tg)} × sin(π × ${f3(zT)} / (2 × ${f3(rd.H)})) = ${f3(tU)} kN/m²${rd.dyn ? ` (${rd.at(zT).name})` : ''}`);
                 text.push(`  τB = ${rd.Gat(zB).toFixed(1)} / (π × ${f3(rd.H)}) × ${f3(rd.Sv)} × ${f3(rd.Tg)} × sin(π × ${f3(zB)} / (2 × ${f3(rd.H)})) = ${f3(tB)} kN/m²${rd.dyn ? ` (${rd.at(zB).name})` : ''}`);
                 text.push(`  측벽 τS = (τU + τB) / 2 = (${f3(tU)} + ${f3(tB)}) / 2 = ${f3(tS)} kN/m²`);
                 // 관성력
-                text.push(inertiaKH
+                text.push(rd.kds
+                    ? `10) 구체 관성력 fi = ti × γc × KH × Cu, Cu = 1 − (KH − S)/(KH × H) × z = 1 − ${((rd.KH - rd.S) / (rd.KH * rd.H)).toFixed(5)} × z, KH = ${f3(rd.KH)}`
+                    : inertiaKH
                     ? `10) 구체 관성력 fi = ti × γc × KH × (1 − 0.015 × zi), KH = Ca = ${f3(rd.Ca)}`
                     : `10) 구체 관성력 fi = ti × γc × kh(zi), kh(z) = a(z)/g, a(z) = (2π/TG)² × U(z)`);
                 for (const gr of fm.groups) {
                     const zc = gr.kind === 'slab' ? zOfY(gr.y) : zOfY((gr.y0 + gr.y1) / 2);
-                    const kh = inertiaKH ? rd.Ca * Math.max(0, 1 - 0.015 * zc) : rd.acc(zc) / G_ACC;
+                    const kh = rd.kds ? rd.KH * rd.Cu(zc) : inertiaKH ? rd.Ca * Math.max(0, 1 - 0.015 * zc) : rd.acc(zc) / G_ACC;
                     const t = gr.kind === 'wall' ? gr.t * gr.colFactor : gr.t;
                     const w = sg * kh * gc * t;
-                    items.push({ target: gr.id, kind: 'dist', w1: +w.toFixed(4), w2: +w.toFixed(4), dir: 'x' });
-                    text.push(inertiaKH
+                    if (rd.kds && gr.kind === 'wall') {
+                        // 측벽 관성력: 6 분할 절점 심도의 Cu 로 선형 분포 (ACulvert)
+                        const fw = (y) => sg * rd.KH * rd.Cu(zOfY((gr.y0 || 0) + y)) * gc * t;
+                        items.push(...wallItems(gr.id, gr.L, fw, Array.from({ length: 5 }, (_, k) => gr.L * (k + 1) / 6), 'x'));
+                    } else items.push({ target: gr.id, kind: 'dist', w1: +w.toFixed(4), w2: +w.toFixed(4), dir: 'x' });
+                    text.push(rd.kds
+                        ? `  ${gr.label} : ${f3(t)} × ${gc} × ${f3(rd.KH)} × ${f4(rd.Cu(zc))} (z = ${f3(zc)} m) = ${f3(Math.abs(w))} kN/m²`
+                        : inertiaKH
                         ? `  ${gr.label} : ${f3(t)} × ${gc} × ${f3(rd.Ca)} × (1 − 0.015 × ${f3(zc)}) = ${f3(Math.abs(w))} kN/m²`
                         : `  ${gr.label} : z = ${f3(zc)} m, kh = ${f4(kh)} → ${f3(t)} × ${gc} × ${f4(kh)} = ${f3(Math.abs(w))} kN/m²`);
                 }

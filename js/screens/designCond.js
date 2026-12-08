@@ -164,7 +164,9 @@ function condRows(ctx) {
         { g: '암거', a: '뒷채움재', b: '내부마찰각 Φ', cell: N('culvert.phiBack', { dec: 1 }), unit: '°' },
         { g: '암거', a: '<기타>', b: '적용토압', cell: S('culvert.earthP', EARTH_P), hint: k.label },
         { g: '암거', a: '<기타>', b: '토압계수 K', cell: d.culvert.earthP === '사용자입력' ? N('culvert.Kuser', { dec: 3 }) : lbl(+k.K.toFixed(3), { dec: 3, cls: 'ro' }), hint: `K0 = ${k.K0.toFixed(3)}, Ka = ${k.Ka.toFixed(3)}` },
-        { g: '암거', a: '내진조건', b: '지반종류', cell: btn(`${site ? site.code + ' : ' + site.name : d.culvert.site} ...`, () => sitePopup()), hint: '지반 종류를 선택합니다 (Sa ~ Sf)' },
+        d.env.method === '한계상태설계법'
+            ? { g: '암거', a: '내진조건', b: '기반면 지반종류 (KDS 17 10 00)', cell: S('culvert.siteKds', ['S1', 'S2', 'S3', 'S4', 'S5', 'S6']), hint: 'S1 암반 · S2/S3 얕은(≤20 m) 단단/연약 · S4/S5 깊은 단단/연약 · S6 부지 특성평가. 지표면 지반종류는 주상도 토층평균 Vs 로 자동' }
+            : { g: '암거', a: '내진조건', b: '지반종류', cell: btn(`${site ? site.code + ' : ' + site.name : d.culvert.site} ...`, () => sitePopup()), hint: '지반 종류를 선택합니다 (Sa ~ Sf)' },
         { g: '암거', a: '내진조건', b: '계획고에서 기반암까지 깊이', cell: N('culvert.bedrock', { dec: 3 }), unit: 'm', hint: '응답변위법의 기반면 깊이 H' },
         { g: '날개벽', a: '뒷채움재', b: '단위중량', cell: N('wing.gBack', { dec: 1 }), unit: 'kN/m³' },
         { g: '날개벽', a: '뒷채움재', b: '내부마찰각', cell: N('wing.phiBack', { dec: 1 }), unit: '°' },

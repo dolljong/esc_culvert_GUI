@@ -12,10 +12,10 @@ const { blocks } = await import(pathToFileURL(path.join(root, 'js/core/model.js'
 const S = 'aculvert/수로암거설계자료/02.암거계산서/02.수로암거/INPUT';
 const B3 = 'aculvert/항양-창녕 9공구 수로암거 설계자료/01 부체도로#3 STA.0+098.709/부체#3 STA.0+090.451_구조계산.acu';
 const cases = [
-    { f: `${S}/0+371.42/수로암거(STA371).acu`, H: 2000, UT: 300, LT: 400, len: [12.1, 12.1], ang: [90, 90], hn: 300, fck: 35, fy: 400, method: '한계상태설계법', cv: [3000, 3000, false], soil: [19, 10, 25], w: [24.5, 21, 22.6, 9.8] },
-    { f: `${S}/0+577.39/수로암거(STA577).acu`, H: 2500, UT: 500, LT: 600, len: [20, 20, 15.6], ang: [90, 90], hn: 300, fck: 35, fy: 400, method: '한계상태설계법', cv: [10600, 10600, true, -1000], soil: [19, 10, 25], w: [24.5, 21, 22.6, 9.8] },
-    { f: `${S}/0+767.95/수로암거(STA767).acu`, H: 2500, UT: 500, LT: 600, len: [10.128, 20, 20, 20, 13.481], ang: [90, 79], hn: 300, fck: 35, fy: 400, method: '한계상태설계법', cv: [13500, 13500, false], soil: [19, 10, 25], w: [24.5, 21, 22.6, 9.8] },
-    { f: `${S}/0+237.61/수로암거(STA237).acu`, H: 2000, UT: 300, LT: 400, len: [19.5], ang: [90, 90], hn: 300, fck: 35, fy: 400, method: '한계상태설계법', cv: [1500, 1500, false], soil: [19, 10, 25], w: [24.5, 21, 22.6, 9.8] },
+    { f: `${S}/0+371.42/수로암거(STA371).acu`, H: 2000, UT: 300, LT: 400, len: [12.1, 12.1], ang: [90, 90], hn: 300, fck: 35, fy: 400, method: '한계상태설계법', cv: [3000, 3000, false], soil: [19, 10, 25], w: [24.5, 21, 22.6, 9.8], geo: [5300, 15], bed: 30000, nu: 0.45, site: 'S2' },
+    { f: `${S}/0+577.39/수로암거(STA577).acu`, H: 2500, UT: 500, LT: 600, len: [20, 20, 15.6], ang: [90, 90], hn: 300, fck: 35, fy: 400, method: '한계상태설계법', cv: [10600, 10600, true, -1000], soil: [19, 10, 25], w: [24.5, 21, 22.6, 9.8], geo: [13600, 15], bed: 30000, nu: 0.45, site: 'S2' },
+    { f: `${S}/0+767.95/수로암거(STA767).acu`, H: 2500, UT: 500, LT: 600, len: [10.128, 20, 20, 20, 13.481], ang: [90, 79], hn: 300, fck: 35, fy: 400, method: '한계상태설계법', cv: [13500, 13500, false], soil: [19, 10, 25], w: [24.5, 21, 22.6, 9.8], geo: [16500, 15], bed: 30000, nu: 0.45, site: 'S4' },
+    { f: `${S}/0+237.61/수로암거(STA237).acu`, H: 2000, UT: 300, LT: 400, len: [19.5], ang: [90, 90], hn: 300, fck: 35, fy: 400, method: '한계상태설계법', cv: [1500, 1500, false], soil: [19, 10, 25], w: [24.5, 21, 22.6, 9.8], geo: [3800, 15], bed: 30000, nu: 0.45, site: 'S2' },
     { f: B3, H: 3000, UT: 300, LT: 350, len: [12.549], ang: [84.468, 84.468], hn: 200, fck: 27, fy: 500, method: '강도설계법', cv: [1520, 815, false], soil: [20, 10, 30], w: [24.5, 21.5, 22.5, 10] },
     { f: 'aculvert/항양-창녕 9공구 수로암거 설계자료/03 지방도 907호선 STA.1+000/지방도 907호선 STA.1+000_암거구조계산.acu', cv: [690, 510, true, -1000], soil: [19, 10, 30] },
 ];
@@ -35,6 +35,12 @@ for (const t of cases) {
     if (t.cv && (!k0 || k0.cover !== t.cv[0] || k0.coverB !== t.cv[1] || k0.gwOn !== t.cv[2] || (t.cv[3] != null && k0.gwl !== t.cv[3]))) errs.push(`토피·지하수 ${JSON.stringify(k0)}`);
     if (t.soil && (!r.soil || r.soil.g !== t.soil[0] || r.soil.gSub !== t.soil[1] || r.soil.phi !== t.soil[2])) errs.push(`흙 ${JSON.stringify(r.soil)}`);
     if (t.w && (!r.unitW || [r.unitW.gRC, r.unitW.gMortar, r.unitW.gAsphalt, r.unitW.gWater].join() !== t.w.join())) errs.push(`단위중량 ${JSON.stringify(r.unitW)}`);
+    // 지반 정보·기반암·흙 포아송비·지반종류 (L-11)
+    const g0 = r.geo && r.geo[0];
+    if (t.geo && (!g0 || g0.el !== t.geo[0] || g0.N !== t.geo[1] || r.geo.slice(1).some(x => x.use))) errs.push(`지반 ${JSON.stringify(r.geo)}`);
+    if (t.bed && r.bedrock !== t.bed) errs.push(`기반암 ${r.bedrock}`);
+    if (t.nu && r.nuSoil !== t.nu) errs.push(`ν ${r.nuSoil}`);
+    if (t.site && r.site !== t.site) errs.push(`지반종류 ${r.site}`);
     if (t.H == null) { console.log(errs.length ? 'FAIL' : 'ok  ', path.basename(t.f), errs.join('; ')); if (errs.length) fail++; continue; }
     if (r.H !== t.H || r.UT !== t.UT || r.LT !== t.LT) errs.push(`단면 ${r.H}/${r.UT}/${r.LT}`);
     if (bl.length !== t.len.length || bl.some((x, i) => !near(x, t.len[i]))) errs.push(`블록 ${bl.join(',')}`);

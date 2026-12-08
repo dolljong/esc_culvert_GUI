@@ -45,6 +45,35 @@ export const SITE_FA = { Sa: 0.8, Sb: 1.0, Sc: 1.2, Sd: 1.4, Se: 1.7, Sf: 1.7 };
 /** 장주기 지반계수 (Cv = Fv·A, 도로교 2010 지반종류별 Cv/A, A ≈ 0.11 기준) */
 export const SITE_FV = { Sa: 0.8, Sb: 1.0, Sc: 1.7, Sd: 2.0, Se: 3.2, Sf: 3.2 };
 
+/** KDS 17 10 00 (2018) 지반분류 (기반암 깊이 H·토층평균 전단파속도 Vs,soil) */
+export const SITE_KDS = [
+    { code: 'S1', name: '암반지반', H: '1 미만', vs: '-' },
+    { code: 'S2', name: '얕고 단단한 지반', H: '1~20 이하', vs: '260 이상' },
+    { code: 'S3', name: '얕고 연약한 지반', H: '1~20 이하', vs: '260 미만' },
+    { code: 'S4', name: '깊고 단단한 지반', H: '20 초과', vs: '180 이상' },
+    { code: 'S5', name: '깊고 연약한 지반', H: '20 초과', vs: '180 미만' },
+    { code: 'S6', name: '부지 고유의 특성평가 및 지반응답해석이 필요한 지반', H: '', vs: '' },
+];
+/** KDS 17 10 00 표 4.2-2 지반증폭계수: S ≤ 0.1, 0.2, 0.3 (사이는 선형보간) */
+const KDS_FA = { S1: [1, 1, 1], S2: [1.4, 1.4, 1.3], S3: [1.7, 1.5, 1.3], S4: [1.6, 1.4, 1.2], S5: [1.8, 1.3, 1.3], S6: [1.8, 1.3, 1.3] };
+const KDS_FV = { S1: [1, 1, 1], S2: [1.5, 1.4, 1.3], S3: [1.7, 1.6, 1.5], S4: [2.2, 2.0, 1.8], S5: [3.0, 2.7, 2.4], S6: [3.0, 2.7, 2.4] };
+export function kdsAmp(cls, S) {
+    const ip = (t) => {
+        if (S <= 0.1) return t[0];
+        if (S >= 0.3) return t[2];
+        const i = S < 0.2 ? 0 : 1, x0 = 0.1 * (i + 1);
+        return t[i] + (t[i + 1] - t[i]) * (S - x0) / 0.1;
+    };
+    return { Fa: ip(KDS_FA[cls] || KDS_FA.S4), Fv: ip(KDS_FV[cls] || KDS_FV.S4) };
+}
+/** 지표면 지반분류: 기반암 깊이 H (m), 토층평균 전단파속도 Vs (m/s) */
+export function kdsSiteOf(H, Vs) {
+    if (H < 1) return 'S1';
+    if (Vs <= 120) return 'S5';
+    if (H <= 20) return Vs >= 260 ? 'S2' : 'S3';
+    return Vs >= 180 ? 'S4' : 'S5';
+}
+
 export const LIVE_METHODS = ['상재하중', '이동하중'];
 export const LIVE_KINDS = ['도로', '철도', '사용자상재하중'];
 export const LIVE_STDS = ['서울지하철공사', '철도교설계기준', '도로설계요령', '편람'];
@@ -114,6 +143,7 @@ export const DEFAULT_DESIGN = {
         gBack: 19.0, gBackSub: 10.0, phiBack: 30,
         earthP: '정지', Kuser: 0.5,
         site: 'Sd', bedrock: 20.0,
+        siteKds: 'S4',            // 한계상태설계법 (KDS 17 10 00) 기반면 지반종류
     },
     wing: {
         gBack: 19.0, phiBack: 30, slope: 0, surcharge: 10.0, liveFactor: 1.6, epFactor: 1.6, earthP: '주동', alpha12: false,
@@ -270,6 +300,8 @@ export function getDesign(p) {
         s.A = +(s.zoneFactor * s.riskFactor).toFixed(4);
         s.on = s.method !== '내진해석 하지않음';
     }
+    // 한계상태설계법 (KDS 17 10 00, ACulvert): 지진시 지반 정수는 동적 Ed (붕괴방지 Vs = 0.5·Vo)
+    if (e.method === '한계상태설계법') d.opt.eqKvDyn = true;
     if (!d.rail || !Array.isArray(d.rail.wheels)) d.rail = railTrain(d.live.railGrade);
     d.rebarMark = e.fy >= 400 ? 'H' : 'D';
     d.isRailCode = /철도/.test(e.code);

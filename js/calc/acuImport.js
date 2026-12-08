@@ -27,6 +27,7 @@
 import { createProject, defaultCulvert, defaultBoxSection, defaultHaunch } from '../core/model.js';
 import { DEFAULT_DESIGN, SITE_CLASSES } from './design.js';
 import { defaultChecks } from './loadHelpers.js';
+import { defaultGround } from './ground.js';
 import { defaultWingPos, WING_KEYS } from './wingGeom.js';
 
 const MAGIC = 'HangilIT ACulvert';
@@ -237,6 +238,41 @@ export function parseAcuStream(d, version = null) {
         }
     }
     if (!out.soil) warnings.push('흙 단위중량·내부마찰각을 읽지 못해 기본값을 썼습니다.');
+    // 흙 포아송비 (3344: Es +0x28, 콘크리트 ν 다음)
+    if (es >= 0 && lay.unitW === 0x81c) {
+        const nu = f64(es + 0x28);
+        if (nu >= 0.2 && nu <= 0.5) out.nuSoil = nu;
+    }
+    // 지반 정보: CString 층이름 + [int 사용, sta, EL, int n, n × (double, int, sta 끝, int, EL, int, N, int 사용)] (mm)
+    const GEO = [['토사', [0xc5, 0xe4, 0xbb, 0xe7]], ['풍화암', [0xc7, 0xb3, 0xc8, 0xad, 0xbe, 0xcf]], ['연암', [0xbf, 0xac, 0xbe, 0xcf]], ['경암', [0xb0, 0xe6, 0xbe, 0xcf]], ['지하수위', [0xc1, 0xf6, 0xc7, 0xcf, 0xbc, 0xf6, 0xc0, 0xa7]]];
+    const geoAt = (q, bytes) => d[q] === bytes.length && bytes.every((b, k) => d[q + 1 + k] === b);
+    for (let q = 0; q + 200 < d.length && !out.geo; q++) {
+        if (!geoAt(q, GEO[0][1])) continue;
+        const geo = [];
+        let o = q;
+        for (const [name, bytes] of GEO) {
+            // 다음 층 이름을 앞 층 뒤 400 바이트 안에서 찾는다 (구간 0 개인 층은 길이가 다름)
+            let k = o;
+            while (k < o + 400 && !geoAt(k, bytes)) k++;
+            if (!geoAt(k, bytes)) break;
+            const r0 = k + 1 + bytes.length;
+            const use = dv.getInt32(r0, true), el = f64(r0 + 12), n = dv.getInt32(r0 + 20, true);
+            if (!(use === 0 || use === 1) || !(n >= 0 && n < 50) || !isFinite(el)) break;
+            const N = n > 0 ? f64(r0 + 24 + 36) : null;
+            geo.push({ name, use: use === 1, el: Math.round(el * 1000) / 1000, N: isFinite(N) && N >= 1 && N <= 100 ? N : null });
+            o = r0 + 24;
+        }
+        if (geo.length === GEO.length) out.geo = geo;
+    }
+    // 기반암 깊이: 지반선 EL 쌍 (G, G, 기반암 EL, 기반암 EL) 뒤 +0x78 에 깊이 쌍 (3344)
+    const top = out.geo && out.geo[0];
+    if (top && lay.unitW === 0x81c) {
+        for (let q = 0; q + 0x88 <= d.length; q++) {
+            if (f64(q) !== top.el || f64(q + 8) !== top.el) continue;
+            const b = f64(q + 16), H = top.el - b;
+            if (f64(q + 24) === b && H >= 1000 && H <= 200000 && f64(q + 0x78) === H && f64(q + 0x80) === H) { out.bedrock = H; break; }
+        }
+    }
     // 검토단면 (토피·지하수위): CString '단면…' + [위치, 토피 ×2, int, 토피 ×2, int 지하수, 지하수위]
     out.checks = [];
     for (let q = 0; q + 80 < d.length; q++) {
@@ -255,7 +291,7 @@ export function parseAcuStream(d, version = null) {
     if (!out.checks.length) warnings.push('검토단면의 토피·지하수위를 읽지 못해 지반선에서 자동 계산합니다.');
     // 설계법
     out.method = hasCString(d, LSD_TAG) ? '한계상태설계법' : '강도설계법';
-    if (out.method === '한계상태설계법') warnings.push('원본은 한계상태설계법(KDS 24) 프로젝트라 설계법을 한계상태설계법으로 두었습니다. 지진(KDS 17 10 00)·노출등급·STM 우각부 검토는 아직 ACulvert 와 다릅니다.');
+    if (out.method === '한계상태설계법') warnings.push('원본은 한계상태설계법(KDS 24) 프로젝트라 설계법을 한계상태설계법으로 두었습니다. 노출등급·STM 우각부 검토는 아직 ACulvert 와 다릅니다.');
     return out;
 }
 
@@ -308,8 +344,22 @@ export function acuToProject(r, name = 'ACulvert 가져오기') {
     }
     if (r.site) {
         if (SITE_CLASSES.some(x => x.code === r.site)) cu.site = r.site;
-        else r.warnings.push(`지반종류 ${r.site} (KDS 17 10 00) 는 앱의 지반분류(Sa~Se)에 없어 기본값을 썼습니다.`);
+        else if (/^S[1-6]$/.test(r.site)) cu.siteKds = r.site;   // KDS 17 10 00 기반면 지반종류 (한계상태설계법)
     }
+    if (r.nuSoil) env.nuS = r.nuSoil;
+    if (r.bedrock) cu.bedrock = +(r.bedrock / 1000).toFixed(3);
+    if (r.geo) {
+        // 지반 정보: 층별 사용 여부·상단 EL·N (종단 변화는 무시하고 일정하게)
+        const gr = defaultGround(c);
+        for (const L of r.geo) {
+            const t = gr.layers[L.name];
+            gr.use[L.name] = L.use;
+            t.el = +(L.el / 1000).toFixed(3);
+            for (const sg of t.segs) { sg.el = t.el; if (L.N != null) sg.N = L.N; }
+        }
+        c.ground = gr;
+    }
+    if (env.method === '한계상태설계법') r.warnings.push('지진구역·내진등급은 아직 읽지 못합니다. 설계조건 > 내진조건에서 확인하세요 (수로암거 샘플: II 구역·II 등급, S = 0.07).');
     // ACulvert 는 연직토압 할증을 토피로 자동 계산한다
     p.design.live.vAuto = true;
     // 검토단면 토피·지하수위 (수동 입력으로 고정)
