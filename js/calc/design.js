@@ -14,6 +14,8 @@ const RAD = Math.PI / 180;
 
 export const CODES = ['콘크리트 구조설계기준', '도로교설계기준', '철도교설계기준(철도교편)', '철도교설계기준(노반편)'];
 export const KCI = ['KCI2003', 'KCI2007'];
+/** 설계법: 강도설계법 (KCI) / 한계상태설계법 (KDS 24 14 21 도로교 콘크리트교 설계기준, KDS 44 90 00 암거) */
+export const DESIGN_METHODS = ['강도설계법', '한계상태설계법'];
 /** 거더검토시 단면력 산정방법 / 전단 검토위치 */
 export const GIRDER_METHODS = ['연속보 해석', '계수법 (wL²/n)'];
 export const GIRDER_SHEAR_OPTS = ['지점 연단', '지점 연단에서 d 위치'];
@@ -95,6 +97,7 @@ function seisDefault(u = false) {
 
 export const DEFAULT_DESIGN = {
     env: {
+        method: '강도설계법',
         code: CODES[0], kci: 'KCI2007', tool2d: 'ESCSolver', tool3d: '해석안함',
         fck: 24, EcAuto: true, ecFormula: EC_FORMULAS[0], Ec: 26986,
         fy: 300, Es: 200000, EsSteel: 81000,
@@ -179,6 +182,46 @@ export function calcEc(fck, formula = EC_FORMULAS[0], wc = 23.0) {
     return Math.round(8500 * Math.cbrt(fck + 8));
 }
 
+/** 한계상태설계법인가 */
+export function isLsd(d) {
+    return !!(d && d.env && d.env.method === '한계상태설계법');
+}
+
+/** 등가직사각형 응력블록 α, β (KDS 24 14 21 / KDS 14 20 20 표 — fck 사이는 직선보간) */
+const LSD_BLOCK = [[40, 0.80, 0.40], [50, 0.78, 0.40], [60, 0.72, 0.38], [70, 0.67, 0.37], [80, 0.63, 0.36], [90, 0.59, 0.35]];
+
+/**
+ * 한계상태설계법 재료 (KDS 24 14 21 4.1 / 4.4) — ACulvert 2025 계산서 '설계조건' 과 같은 값.
+ *   fcm = fck + Δf (Δf = 4 (fck ≤ 40), 6 (fck ≥ 60), 사이 직선보간)
+ *   Ec = 8500·∛fcm (mc = 2300 kg/m³), fctm = 0.30·fcm^(2/3), fctk = 0.7·fctm, n = round(Es/Ec)
+ *   εco = 0.002 (+ (fck−40)/100000), εcu = 0.0033 (− (fck−40)/100000), 포물선 지수 nPR = 2 (fck > 40: 1.2 + 1.5((100−fck)/60)⁴)
+ *   재료계수: 극한 φc 0.65, φs 0.90 / 극단상황 1.0, 1.0
+ * 예) fck 35, SD400 → fcm 39, Ec 28825, fctm 3.45, fctk 2.42, n 7, α 0.80, β 0.40
+ */
+export function lsdMaterial(fck, fy, Es = 200000) {
+    fck = +fck || 0; fy = +fy || 0;
+    const df = fck <= 40 ? 4 : fck >= 60 ? 6 : 4 + (fck - 40) / 10;
+    const fcm = fck + df;
+    const Ec = Math.round(8500 * Math.cbrt(fcm));
+    const fctm = 0.30 * Math.pow(fcm, 2 / 3);
+    const fctk = 0.7 * fctm;
+    const over = Math.max(0, fck - 40);
+    const eco = 0.002 + over / 100000, ecu = 0.0033 - over / 100000;
+    const nPR = fck <= 40 ? 2 : 1.2 + 1.5 * Math.pow((100 - fck) / 60, 4);
+    let alpha = LSD_BLOCK[0][1], beta = LSD_BLOCK[0][2];
+    if (fck > 40) {
+        const t = LSD_BLOCK;
+        let i = t.findIndex(r => r[0] >= fck);
+        if (i < 0) { alpha = t[t.length - 1][1]; beta = t[t.length - 1][2]; }
+        else { const [x0, a0, b0] = t[i - 1], [x1, a1, b1] = t[i]; const r = (fck - x0) / (x1 - x0); alpha = a0 + (a1 - a0) * r; beta = b0 + (b1 - b0) * r; }
+    }
+    return {
+        fck, fy, Es, fcm, Ec, fctm, fctk, n: Math.round(Es / Ec),
+        eco, ecu, nPR, alpha, beta,
+        phi: { ult: { c: 0.65, s: 0.90 }, ext: { c: 1.0, s: 1.0 } },
+    };
+}
+
 /** 강도감소계수 기본값 */
 export function defaultPhi(kci) {
     return kci === 'KCI2003' ? { phiF: 0.85, phiC: 0.70, phiV: 0.80 } : { phiF: 0.85, phiC: 0.65, phiV: 0.75 };
@@ -203,7 +246,8 @@ export function defaultDesign() {
 /**
  * 설계조건 (기본값 병합 + 파생값).
  * 반환값의 추가 필드:
- *   env.Ec           자동계산 시 calcEc 결과
+ *   env.Ec           자동계산 시 calcEc 결과 (한계상태설계법은 8500·∛fcm)
+ *   env.lsd          한계상태설계법일 때 lsdMaterial() 결과
  *   env.phi*         phiAuto 이면 KCI 기준값
  *   seisBox/seisU.A  지진가속도계수 = 구역계수 × 위험도계수
  *   rail             철도 열차하중 (rail 이 없으면 하중등급으로 생성)
@@ -213,7 +257,11 @@ export function getDesign(p) {
     const d = merge(defaultDesign(), (p && p.design) || {});
     const e = d.env;
     if (e.tool2d === 'ASOLVER') e.tool2d = 'ESCSolver';   // 이전 이름
-    if (e.EcAuto !== false) e.Ec = calcEc(e.fck, e.ecFormula, e.gPlain);
+    if (!DESIGN_METHODS.includes(e.method)) e.method = DESIGN_METHODS[0];
+    if (e.method === '한계상태설계법') {
+        e.lsd = lsdMaterial(e.fck, e.fy, e.Es);
+        if (e.EcAuto !== false) e.Ec = e.lsd.Ec;
+    } else if (e.EcAuto !== false) e.Ec = calcEc(e.fck, e.ecFormula, e.gPlain);
     if (e.phiAuto !== false) Object.assign(e, defaultPhi(e.kci));
     for (const k of ['seisBox', 'seisU']) {
         const s = d[k];

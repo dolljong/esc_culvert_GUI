@@ -11,7 +11,7 @@ import { Drawing, COLOR } from '../cad/drawing.js';
 import { downloadText } from '../cad/dxfWriter.js';
 import { sectionKind, blocks } from '../core/model.js';
 import { getDesign } from '../calc/design.js';
-import { COMBO_KINDS } from '../calc/combos.js';
+import { COMBO_KINDS, kindMeta } from '../calc/combos.js';
 import { projector, loadResultant } from '../calc/plateMesh.js';
 import { plateModel, mctText, parseAnl, plateValue, nodeAverages, summarize, ENVELOPES } from '../calc/plateMct.js';
 
@@ -364,7 +364,7 @@ function showResults(ctx) {
             }
         }
     }
-    const kinds = COMBO_KINDS.filter(k => M.combos.some(cb => cb.kind === k.id)).map(k => `${k.title} ${M.combos.filter(cb => cb.kind === k.id).length}개`);
+    const kinds = COMBO_KINDS.filter(k => M.combos.some(cb => cb.kind === k.id)).map(k => `${kindMeta(store.project, k.id).title} ${M.combos.filter(cb => cb.kind === k.id).length}개`);
     html += `<p>하중조합: ${kinds.join(', ')}</p>`;
     modal({ title: '계산 결과 보기 (3D Plate)', width: 980, height: 640, body: h('div', { class: 'report', html }) });
 }

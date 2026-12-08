@@ -19,11 +19,19 @@
 //   SOILBO / LIVEFU 대신 각각 분리 조합 (하중조합 선택사항 '편토압 적용' / '편재 활하중 적용' 이 켜졌을 때).
 //   '지하수위 고려' 가 꺼져 있으면 지하수 고려 행은 만들지 않는다. 적용(use=false) 행은 제외하고 번호를 다시 매긴다.
 //
+// 한계상태설계법 (design.env.method = '한계상태설계법'):
+//   설계항목 = KDS 24 12 11 하중 기호 (DC, DW, EH, EV, LL, LS, WA, TU, EQ) — 하중 케이스 구분은 loads.js lsdItem.
+//   조합 종류: factored = 극한한계상태Ⅰ (ST1), service = 사용한계상태Ⅰ (SE1), serviceV = 사용한계상태Ⅴ (SE5),
+//             eqCollapse / eqFunction = 극단상황한계상태Ⅰ (EX1). 최대편심(factoredEcc) 조합은 없다.
+//   조합 이름은 ACulvert 와 같이 ST1NB01 (N 지하수無 / W 지하수有, B 기본 / L·R 지진 방향).
+//   기본표는 ACulvert 2025 성과품 s2k 의 조합 그대로 (γP 최대·최소 6행, 수압 WA 는 DC 와 같은 계수).
+//   표는 c.loadCombLsd 에 따로 저장한다 (설계법을 바꿔도 강도설계 조합이 지워지지 않게).
+//
 // 데이터 c.loadComb (화면 loadComb 소유):
 //   { items: [{ code, name, on, user }], opt: { gw, ecc, eccLive },
 //     tables: { factored|factoredEcc|service|eqCollapse|eqFunction: [{ name, f: {code: factor}, gw, plate, use }] } }
 
-import { getDesign, seisKinds } from './design.js';
+import { getDesign, seisKinds, isLsd } from './design.js';
 import { caseCatalog } from './loads.js';
 import { sectionKind } from '../core/model.js';
 import { getChecks } from './loadHelpers.js';
@@ -42,9 +50,44 @@ export const COMBO_KINDS = [
     { id: 'factored', title: '계수하중', prefix: 'UL' },
     { id: 'factoredEcc', title: '계수하중(최대편심)', prefix: 'UE' },
     { id: 'service', title: '사용하중', prefix: 'SL' },
+    { id: 'serviceV', title: '사용하중Ⅴ', prefix: 'SV' },
     { id: 'eqCollapse', title: '지진하중(붕괴)', prefix: 'EC' },
     { id: 'eqFunction', title: '지진하중(기능)', prefix: 'EF' },
 ];
+
+/** 한계상태설계법 설계항목 (KDS 24 12 11 하중 기호) */
+export const LSD_ITEMS = [
+    { code: 'DC', name: '구조부재 자중' },
+    { code: 'DW', name: '포장과 시설물' },
+    { code: 'EH', name: '수평토압' },
+    { code: 'EV', name: '연직토압' },
+    { code: 'LL', name: '차량활하중' },
+    { code: 'LS', name: '상재활하중' },
+    { code: 'WA', name: '수압·부력' },
+    { code: 'TU', name: '온도·건조수축' },
+    { code: 'EQ', name: '지진하중' },
+];
+
+export const LSD_KINDS = [
+    { id: 'factored', title: '극한한계상태Ⅰ', prefix: 'ST1' },
+    { id: 'service', title: '사용한계상태Ⅰ', prefix: 'SE1' },
+    { id: 'serviceV', title: '사용한계상태Ⅴ', prefix: 'SE5' },
+    { id: 'eqCollapse', title: '극단상황한계상태Ⅰ (붕괴방지)', prefix: 'EX1' },
+    { id: 'eqFunction', title: '극단상황한계상태Ⅰ (기능수행)', prefix: 'EXF' },
+];
+
+/** 설계법에 맞는 조합 종류 목록 (제목·접두어) */
+export function comboKinds(p) {
+    return isLsd(getDesign(p)) ? LSD_KINDS : COMBO_KINDS.filter(k => k.id !== 'serviceV');
+}
+
+/** 조합 종류 id → {id, title, prefix} */
+export function kindMeta(p, id) {
+    return comboKinds(p).find(k => k.id === id) || COMBO_KINDS.find(k => k.id === id) || { id, title: id, prefix: id };
+}
+
+/** 지진 설계항목 기호 */
+const seisItem = (lsd) => (lsd ? 'EQ' : 'E');
 
 // [D, Hv, L, Hh, T, F, E, 지하수]
 const R = (name, D, Hv, L, Hh, T, F, E, gw) => {
@@ -94,18 +137,60 @@ export function defaultTables() {
     };
 }
 
-export function defaultLoadComb() {
+// 한계상태 행 [이름, DC, DW, EH, EV, LL, LS, WA, TU, EQ, 지하수]
+const RL = (name, DC, DW, EH, EV, LL, LS, WA, TU, EQ, gw) => {
+    const f = {};
+    [['DC', DC], ['DW', DW], ['EH', EH], ['EV', EV], ['LL', LL], ['LS', LS], ['WA', WA], ['TU', TU], ['EQ', EQ]].forEach(([k, v]) => { if (v) f[k] = v; });
+    return { name, f, gw: !!gw, plate: false, use: true };
+};
+
+/**
+ * 한계상태설계법 기본 조합 (KDS 24 12 11 표 2.3-1·2, ACulvert 2025 s2k 와 같은 행).
+ * 극한Ⅰ: γP 최대/최소 (DC 1.25/0.90, DW 1.50/0.65, EH 1.35/0.90, EV 1.30/0.90), LL·LS 1.80.
+ * 수압(WA)은 ACulvert 처럼 DC 와 같은 계수 — KDS 표의 WA 1.0 과 다르다 (계획서 '확인 필요').
+ * 극단Ⅰ: 고정하중 1.0 + 지진 1.0, 정적 수평토압·활하중 제외 (ACulvert EX1NL01 …).
+ */
+export function defaultTablesLsd() {
+    const ult = (gw) => {
+        const w = (dc) => (gw ? dc : 0);
+        return [
+            RL('ST1-1', 1.25, 1.50, 1.35, 1.30, 1.8, 1.8, w(1.25), 0, 0, gw),
+            RL('ST1-2', 1.25, 1.50, 0.90, 1.30, 1.8, 1.8, w(1.25), 0, 0, gw),
+            RL('ST1-3', 0.90, 0.65, 1.35, 0.90, 1.8, 1.8, w(0.90), 0, 0, gw),
+            RL('ST1-4', 0.90, 0.65, 0.90, 0.90, 1.8, 1.8, w(0.90), 0, 0, gw),
+            RL('ST1-5', 0.90, 0.65, 1.35, 0.90, 0, 1.8, w(0.90), 0, 0, gw),
+            RL('ST1-6', 1.25, 1.50, 0.90, 1.30, 1.8, 0, w(1.25), 0, 0, gw),
+        ];
+    };
+    const ext = () => [RL('EX1-1', 1, 1, 0, 1, 0, 0, 0, 0, 1, false), RL('EX1-2', 1, 1, 0, 1, 0, 0, 1, 0, 1, true)];
     return {
-        items: BASE_ITEMS.map(it => ({ ...it, on: true, user: false })),
-        opt: { gw: true, ecc: true, eccLive: true },
-        tables: defaultTables(),
+        factored: [...ult(false), ...ult(true)],
+        factoredEcc: [],
+        service: [RL('SE1-1', 1, 1, 1, 1, 1, 1, 0, 0, 0, false), RL('SE1-2', 1, 1, 1, 1, 1, 1, 1, 0, 0, true)],
+        serviceV: [RL('SE5-1', 1, 1, 1, 1, 0, 0, 0, 0, 0, false), RL('SE5-2', 1, 1, 1, 1, 0, 0, 1, 0, 0, true)],
+        eqCollapse: ext(),
+        eqFunction: ext(),
     };
 }
 
-/** 저장값 + 기본값 */
-export function getLoadComb(c) {
-    const lc = c.loadComb;
-    const d = defaultLoadComb();
+export function defaultLoadComb(lsd = false) {
+    return {
+        items: (lsd ? LSD_ITEMS : BASE_ITEMS).map(it => ({ ...it, on: true, user: false })),
+        opt: lsd ? { gw: true, ecc: false, eccLive: false } : { gw: true, ecc: true, eccLive: true },
+        tables: lsd ? defaultTablesLsd() : defaultTables(),
+    };
+}
+
+/** 하중조합 저장 위치 (설계법별) */
+export function loadCombKey(p) {
+    return isLsd(getDesign(p)) ? 'loadCombLsd' : 'loadComb';
+}
+
+/** 저장값 + 기본값. p 를 주면 그 설계법의 조합 (없으면 강도설계법) */
+export function getLoadComb(c, p = null) {
+    const lsd = !!p && isLsd(getDesign(p));
+    const lc = lsd ? c.loadCombLsd : c.loadComb;
+    const d = defaultLoadComb(lsd);
     if (!lc) return d;
     return {
         items: Array.isArray(lc.items) && lc.items.length ? lc.items : d.items,
@@ -118,6 +203,7 @@ export function getLoadComb(c) {
 export function activeKinds(p, c, bi = 0) {
     const d = getDesign(p);
     const kind = sectionKind(c, bi) === 'U' ? 'U' : 'BOX';
+    if (isLsd(d)) return ['factored', 'service', 'serviceV', ...seisKinds(d, kind)];
     return ['factored', 'factoredEcc', 'service', ...seisKinds(d, kind)];
 }
 
@@ -135,7 +221,9 @@ function cartesian(groups) {
  * 하중조합 목록 (해석기 입력). checkIndex 는 하중 케이스 목록을 얻는 데만 쓴다 (케이스 key 는 단면과 무관).
  */
 export function combos(p, c, checkIndex = 0) {
-    const lc = getLoadComb(c);
+    const lc = getLoadComb(c, p);
+    const lsd = isLsd(getDesign(p));
+    const EQ = seisItem(lsd);
     const ch = getChecks(p, c);
     const k = Math.min(checkIndex, ch.rows.length - 1);
     const bi = (ch.rows[k] && ch.rows[k].block) || 0;
@@ -145,7 +233,8 @@ export function combos(p, c, checkIndex = 0) {
     const out = [];
     const dOpt = (getDesign(p).opt) || {};
     for (const kd of activeKinds(p, c, bi)) {
-        const kindMeta = COMBO_KINDS.find(x => x.id === kd);
+        const meta = kindMeta(p, kd);
+        const cnt = {};   // 한계상태: 지하수無/有 따로 번호
         const rows = lc.tables[kd] || [];
         const seis = kd === 'eqCollapse' || kd === 'eqFunction';
         const ecc = kd === 'factoredEcc';
@@ -157,7 +246,7 @@ export function combos(p, c, checkIndex = 0) {
             const sel = cat.filter(cs => {
                 const f = +(row.f || {})[cs.item] || 0;
                 if (!f || itemOn[cs.item] === false) return false;
-                if (cs.item === 'E' && !seis) return false;
+                if (cs.item === EQ && !seis) return false;
                 if (cs.gw === 'yes' && !row.gw) return false;
                 if (cs.gw === 'no' && row.gw) return false;
                 if (cs.ecc) {
@@ -181,11 +270,19 @@ export function combos(p, c, checkIndex = 0) {
                 const factors = {};
                 // 붕괴방지 + 응답수정계수 R = 3.0 적용 선택시 지진하중 계수 ÷ R
                 const Rdiv = kd === 'eqCollapse' && dOpt.applyR ? 3.0 : 1.0;
-                for (const cs of [...fixed, ...v.flat()]) factors[cs.key] = +(row.f[cs.item]) / (cs.item === 'E' ? Rdiv : 1);
+                for (const cs of [...fixed, ...v.flat()]) factors[cs.key] = +(row.f[cs.item]) / (cs.item === EQ ? Rdiv : 1);
                 if (!Object.keys(factors).length) continue;
                 n++;
+                let name = `${meta.prefix}${String(n).padStart(2, '0')}`;
+                if (lsd) {
+                    // ST1NB01 / ST1WB01 / EX1NL01 (지진 방향 L·R)
+                    const eqc = v.flat().find(cs => cs.alt && cs.alt.group === 'eq');
+                    const tag = (row.gw ? 'W' : 'N') + (eqc ? eqc.alt.opt : (seis ? 'L' : 'B'));
+                    cnt[tag] = (cnt[tag] || 0) + 1;
+                    name = `${meta.prefix}${tag}${String(cnt[tag]).padStart(2, '0')}`;
+                }
                 out.push({
-                    name: `${kindMeta.prefix}${String(n).padStart(2, '0')}`,
+                    name,
                     kind: kd, lc: row.name, gw: !!row.gw, plate: !!row.plate,
                     itemFactors: { ...row.f },
                     factors,

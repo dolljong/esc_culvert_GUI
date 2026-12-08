@@ -184,6 +184,8 @@ async function loadAcu(buf, name) {
         '가져온 항목 (확인된 위치만):',
         `· 단면: ${r.B.length}련, 내공 ${r.B.map(b => b / 1000).join(' + ')} m x ${r.H / 1000} m, 상부/하부슬래브 ${r.UT}/${r.LT}, 벽체 ${r.WL}/${r.WR}${r.C.length ? `, 중간벽 ${r.C.join('/')}` : ''} mm`,
         `· 길이 ${r.length ? (r.length / 1000).toFixed(3) + ' m' : '(기본값)'}, 교차각 ${r.angS}° / ${r.angE}°`,
+        ...(r.blocks && r.blocks.length ? [`· 블록 ${r.blocks.length}개: ${r.blocks.map(b => (b.len / 1000).toFixed(3)).join(' + ')} m${r.startSta != null ? `, 시점 Station ${(r.startSta / 1000).toFixed(3)} m` : ''}`] : []),
+        `· 설계법: ${r.method || '강도설계법'}`,
         `· 헌치: ${r.haunch ? `좌상 ${r.haunch.UL.join('x')}, 우상 ${r.haunch.UR.join('x')} mm` : '없음'}`,
         `· 재료: fck ${r.fck ?? '-'} MPa, fy ${r.fy ?? '-'} MPa (접속슬래브 ${r.fckA ?? '-'} / ${r.fyA ?? '-'} MPa)`,
         '',

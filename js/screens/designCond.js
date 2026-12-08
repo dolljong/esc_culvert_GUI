@@ -9,7 +9,7 @@ import { h, button, modal } from '../ui/dom.js';
 import { Drawing, COLOR } from '../cad/drawing.js';
 import {
     getDesign, designRaw, defaultDesign, railTrain, culvertK, K0, KaRankine,
-    CODES, KCI, TOOL2D, TOOL3D, EC_FORMULAS, SEIS_METHODS, SEIS_PERF, SEIS_GRADES, SEIS_ZONES, VS_STANDARDS,
+    CODES, KCI, DESIGN_METHODS, TOOL2D, TOOL3D, EC_FORMULAS, SEIS_METHODS, SEIS_PERF, SEIS_GRADES, SEIS_ZONES, VS_STANDARDS,
     CORROSION, EARTH_P, SITE_CLASSES, LIVE_METHODS, LIVE_KINDS, LIVE_STDS, ROAD_GRADES, RAIL_GRADES, DELTA_OPTIONS,
     GIRDER_METHODS, GIRDER_SHEAR_OPTS,
 } from '../calc/design.js';
@@ -79,6 +79,12 @@ function envRows(ctx) {
     const d = getDesign(ctx.p);
     const e = d.env;
     const rows = [
+        { g: '기본환경', a: '설계법', cell: S('env.method', DESIGN_METHODS), hint: '한계상태설계법: KDS 24 하중조합(극한·사용·극단상황 한계상태)과 KDS 24 14 21 재료(fcm·fctm·Ec = 8500∛fcm)를 씁니다. 하중조합은 설계법별로 따로 저장됩니다. 단면검토의 한계상태 식은 개발 중입니다.' },
+        ...(e.method === '한계상태설계법' && e.lsd ? [
+            { g: '기본환경', a: '한계상태 재료', b: 'fcm / fctm / fctk', cell: lbl(`${e.lsd.fcm.toFixed(1)} / ${e.lsd.fctm.toFixed(2)} / ${e.lsd.fctk.toFixed(2)}`, { cls: 'ro' }), unit: 'MPa', hint: 'fcm = fck + Δf, fctm = 0.30·fcm^(2/3), fctk = 0.7·fctm (KDS 24 14 21)' },
+            { g: '기본환경', a: '한계상태 재료', b: 'n, εcu, α / β', cell: lbl(`${e.lsd.n}, ${e.lsd.ecu.toFixed(4)}, ${e.lsd.alpha.toFixed(2)} / ${e.lsd.beta.toFixed(2)}`, { cls: 'ro' }) },
+            { g: '기본환경', a: '한계상태 재료', b: '재료계수 φc / φs', cell: lbl('극한 0.65 / 0.90, 극단 1.00 / 1.00', { cls: 'ro' }) },
+        ] : []),
         { g: '기본환경', a: '적용설계기준 (하중조합)', cell: S('env.code', CODES), hint: '하중조합 권고안의 기준. 지진 권고안은 콘크리트설계기준 외에는 지하공동구설계기준으로 통일됩니다.' },
         { g: '기본환경', a: '콘크리트 설계기준', cell: S('env.kci', KCI), hint: '단면검토 및 균열검토에 적용되는 기준' },
         { g: '기본환경', a: '해석Tool(2D)', cell: S('env.tool2d', TOOL2D), hint: 'ESCSolver: 프로그램 내장 2D 골조 해석기 (기본).' },

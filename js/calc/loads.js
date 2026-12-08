@@ -36,12 +36,34 @@
 //     temp: { on, dT, gradOn, grad, shrinkOn, shrink, shrinkBottom, tempBottom },
 //     itemOver: {key: 'Hv'}, over: {key: items[]}, user: [{key, name, cat, item, items[]}] }
 
-import { getDesign, culvertK, K0, KaRankine, KaeMO, seisFor, DB_WHEEL, SITE_FA, SITE_FV } from './design.js';
+import { getDesign, isLsd, culvertK, K0, KaRankine, KaeMO, seisFor, DB_WHEEL, SITE_FA, SITE_FV } from './design.js';
 import { checkCondition, frameModel, haunchArea } from './loadHelpers.js';
 import { isMoving, movingLive } from './movingLoad.js';
 import { culvertLength } from '../core/model.js';
 
 export const LOAD_CATS = ['고정하중', '토압', '수압', '활하중', '온도하중', '지진하중', '사용자하중'];
+
+/** 강도설계 설계항목 → 한계상태설계 하중 (사용자 하중의 기본 항목 환산용) */
+const STR_ITEM_CODES = ['D', 'Hv', 'L', 'Hh', 'T', 'F', 'E'];
+const LSD_ITEM_CODES = ['DC', 'DW', 'EH', 'EV', 'LL', 'LS', 'WA', 'TU', 'EQ'];
+const STR2LSD = { D: 'DC', Hv: 'EV', L: 'LL', Hh: 'EH', T: 'TU', F: 'WA', E: 'EQ' };
+
+/**
+ * 한계상태설계법의 케이스별 하중 구분 (KDS 24 12 11 하중 기호, ACulvert 2025 s2k 의 [DC]/[DW]/[EV]… 표기와 같음).
+ * 활하중에 의한 수평토압(LIVEFUH)은 ACulvert 처럼 LL 계수(1.8)를 받는다.
+ */
+function lsdItem(cs) {
+    const k = cs.key;
+    if (k === 'SW') return 'DC';
+    if (k === 'DW') return 'DW';
+    if (k === 'EV' || k === 'EVW') return 'EV';
+    if (k === 'WATERV' || k === 'WATERH' || k === 'BUOYANCY') return 'WA';
+    if (/^LIVE/.test(k)) return 'LL';
+    if (/^SOIL/.test(k)) return 'EH';
+    if (/^TEMP|^SHRINK/.test(k)) return 'TU';
+    if (/^EQ/.test(k)) return 'EQ';
+    return STR2LSD[cs.item] || cs.item;
+}
 
 export const DEFAULT_TEMP = { on: true, dT: 10, gradOn: false, grad: 5, shrinkOn: true, shrink: 15, shrinkBottom: false, tempBottom: false };
 
@@ -227,6 +249,7 @@ export function loadCases(p, c, checkIndex = 0) {
     const ld = c.loadDef || {};
     const T = { ...DEFAULT_TEMP, ...(ld.temp || {}) };
     const env = d.env, cu = d.culvert;
+    const lsd = isLsd(d);
     const gc = env.gRC, gw = env.gWater;
     const mm = (v) => v / 1000;
     const L = fm.L;
@@ -309,25 +332,28 @@ export function loadCases(p, c, checkIndex = 0) {
     }
 
     // ── PAVE / PAVEW 상부고정하중 ──
-    const paveCase = (withGW) => {
+    // part: 'all' 포장+몰탈+토사+상재 (강도설계법 PAVE), 'dw' 포장+몰탈+상재 (한계상태 DW), 'ev' 토사 (한계상태 EV)
+    const paveCase = (withGW, part = 'all') => {
         const items = [], text = [];
         const hDry = withGW ? Math.max(0, Math.min(hs, zw - tp - (zw < Infinity ? 0 : 0))) : hs;
         const hWet = withGW ? Math.max(0, hs - hDry) : 0;
-        const qsoil = alpha * (cu.gFill * hDry + cu.gFillSub * hWet);
-        const q = qp + qm + qsoil + sur;
+        const useDW = part !== 'ev', useEV = part !== 'dw';
+        const qsoil = useEV ? alpha * (cu.gFill * hDry + cu.gFillSub * hWet) : 0;
+        const q = (useDW ? qp + qm + sur : 0) + qsoil;
         text.push(`검토단면 ${cond.name}: 토피 = ${f3(zTop)} m (지반고 EL.${f3(Gel)} − 구조물상단 EL.${f3(topEl)})`);
-        if (qp > 0) text.push(`포장: ${cond.pave.lines.join(', ')} kN/m²`);
-        if (qm > 0) text.push(`방수몰탈: ${f3(tm)} × ${env.gMortar} = ${f3(qm)} kN/m²`);
-        if (withGW && hWet > 0) text.push(`토사: α × (γt × ${f3(hDry)} + γsub × ${f3(hWet)}) = ${alpha} × (${cu.gFill} × ${f3(hDry)} + ${cu.gFillSub} × ${f3(hWet)}) = ${f3(qsoil)} kN/m²`);
+        if (useDW && qp > 0) text.push(`포장: ${cond.pave.lines.join(', ')} kN/m²`);
+        if (useDW && qm > 0) text.push(`방수몰탈: ${f3(tm)} × ${env.gMortar} = ${f3(qm)} kN/m²`);
+        if (!useEV) { /* 토사 없음 */ }
+        else if (withGW && hWet > 0) text.push(`토사: α × (γt × ${f3(hDry)} + γsub × ${f3(hWet)}) = ${alpha} × (${cu.gFill} × ${f3(hDry)} + ${cu.gFillSub} × ${f3(hWet)}) = ${f3(qsoil)} kN/m²`);
         else text.push(`토사: α × γt × h = ${alpha} × ${cu.gFill} × ${f3(hDry)} = ${f3(qsoil)} kN/m²${alpha !== 1 ? ` (연직토압할증계수 α${d.live.vAuto ? ` = 1.05 − 0.025×${f3(zTop)} ≥ 0.875` : ''})` : ''}`);
-        if (sur) text.push(`상재고정하중: ${f3(sur)} kN/m²`);
+        if (useDW && sur) text.push(`상재고정하중: ${f3(sur)} kN/m²`);
         text.push(`합계 q = ${f3(q)} kN/m²`);
         if (hasTop) {
             items.push({ target: 'top', kind: 'dist', w1: +q.toFixed(4), w2: +q.toFixed(4), dir: 'gravity' });
             items.push({ target: 'top', kind: 'point', pos: 0, P: +(q * WLh).toFixed(4), dir: 'gravity' });
             items.push({ target: 'top', kind: 'point', pos: L, P: +(q * WRh).toFixed(4), dir: 'gravity' });
         }
-        if (wing) {
+        if (wing && useEV) {
             // 부상방지저판 위 흙기둥 (지표 ~ 저판 상면)
             const zWing = Gel - (botEl + wing.t);
             const sv = stressFn({ tp, qp, gamma: cu.gBack, gammaSub: withGW ? cu.gBackSub : cu.gBack, zw: withGW ? zw : Infinity, extra: sur })(zWing);
@@ -338,7 +364,12 @@ export function loadCases(p, c, checkIndex = 0) {
         }
         return { items, text };
     };
-    {
+    if (lsd) {
+        // 한계상태설계법: 포장(DW)과 연직토압(EV)의 하중계수가 다르므로 나눈다 (ACulvert DEAD-DW / DEAD-EV / DEADW-EV)
+        add({ key: 'DW', name: '포장하중 (DW)', cat: '고정하중', item: 'Hv', ...paveCase(false, 'dw') });
+        add({ key: 'EV', name: '연직토압 (EV) : 지하수無', cat: '고정하중', item: 'Hv', gw: 'no', ...paveCase(false, 'ev') });
+        add({ key: 'EVW', name: '연직토압 (EV) : 지하수有', cat: '고정하중', item: 'Hv', gw: 'yes', ...paveCase(true, 'ev') });
+    } else {
         const a = paveCase(false);
         add({ key: 'PAVE', name: '상부고정하중 : 지하수無', cat: '고정하중', item: 'Hv', gw: 'no', ...a });
         const b = paveCase(true);
@@ -583,8 +614,13 @@ export function loadCases(p, c, checkIndex = 0) {
         if (!u || !u.key) continue;
         add({ key: u.key, name: u.name || u.key, cat: u.cat || '사용자하중', item: u.item || 'D', items: (u.items || []).map(x => ({ ...x })), text: ['사용자 정의 하중'], user: true });
     }
+    // 설계항목: 한계상태설계법은 DC/DW/EH/EV/LL/WA/TU/EQ 로. 덮어쓰기는 현재 설계법의 항목 기호일 때만
+    const validItems = new Set(lsd ? LSD_ITEM_CODES : STR_ITEM_CODES);
+    for (const it of (lsd ? (c.loadCombLsd || {}).items : (c.loadComb || {}).items) || []) if (it && it.code) validItems.add(it.code);
     for (const cs of cases) {
-        if (ld.itemOver && ld.itemOver[cs.key]) cs.item = ld.itemOver[cs.key];
+        if (lsd) cs.item = lsdItem(cs);
+        const ov = ld.itemOver && ld.itemOver[cs.key];
+        if (ov && validItems.has(ov)) cs.item = ov;
         if (ld.over && Array.isArray(ld.over[cs.key])) {
             cs.items = ld.over[cs.key].map(x => ({ ...x }));
             cs.text = [...cs.text, '※ 사용자 입력 하중으로 대체됨'];

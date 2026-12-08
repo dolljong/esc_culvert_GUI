@@ -11,7 +11,7 @@ import { COLOR } from '../cad/drawing.js';
 import { analyze } from '../calc/frame2d.js';
 import { toSolverLoad } from '../calc/frameModel.js';
 import { getChecks, sectionName } from '../calc/loadHelpers.js';
-import { comboTable, COMBO_KINDS } from '../calc/combos.js';
+import { comboTable, kindMeta } from '../calc/combos.js';
 import { newFrameDrawing, drawModel, drawOutline, drawDiagram, drawDisplacement, drawReactions, drawLoadCase, fmt } from '../draw/frameDraw.js';
 import { downloadText } from '../cad/dxfWriter.js';
 
@@ -41,11 +41,11 @@ function selList(r, o) {
     if (o.loadType === 'STATIC') {
         return r.cases.filter(x => (o.mode === 'eq') === x.eq || (o.mode === 'eq' && !x.eq)).map(x => ({ value: x.key, label: `${x.key} : ${x.name}` }));
     }
-    const kinds = o.mode === 'eq' ? ['eqCollapse', 'eqFunction'] : ['factored', 'factoredEcc', 'service'];
+    const kinds = o.mode === 'eq' ? ['eqCollapse', 'eqFunction'] : ['factored', 'factoredEcc', 'service', 'serviceV'];
     const out = [];
     for (const k of kinds) {
         if (!r.combos.some(x => x.kind === k)) continue;
-        const meta = COMBO_KINDS.find(x => x.id === k);
+        const meta = kindMeta(store.project, k);
         out.push({ value: `ENV:${k}`, label: `MAXMIN : ${meta ? meta.title || meta.name || k : k}` });
         for (const cb of r.combos.filter(x => x.kind === k)) out.push({ value: cb.name, label: `${cb.name} (${cb.lc || ''})` });
     }
@@ -164,7 +164,7 @@ export default {
                 drawDiagram(d, model, (mi, x) => env(mi, x, 'min'), key, { scale: o.scale, values: o.values, color: COLOR.MAGENTA, maxAbs: mx });
                 d.legend = '하늘: 최대  자홍: 최소';
             }
-            const meta = COMBO_KINDS.find(x => x.id === kind);
+            const meta = kindMeta(store.project, kind);
             title(`${compName} - ${meta ? meta.title || meta.name || kind : kind} (MAXMIN)`);
             return d;
         }
@@ -230,7 +230,7 @@ function showCombos(ctx) {
         });
     };
     for (const k of kinds) {
-        const meta = COMBO_KINDS.find(x => x.id === k);
+        const meta = kindMeta(store.project, k);
         const b = h('button', { class: 'dlg-tab', 'data-k': k }, meta ? (meta.title || meta.name || k) : k);
         b.addEventListener('click', () => { curKind = k; show(); });
         tabs.appendChild(b);

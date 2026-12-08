@@ -35,7 +35,7 @@ function pickCase(ctx, cases) {
 }
 
 function itemOptions(ctx) {
-    return getLoadComb(ctx.c).items.map(it => ({ value: it.code, label: `${it.code}:${it.name}` }));
+    return getLoadComb(ctx.c, ctx.p).items.map(it => ({ value: it.code, label: `${it.code}:${it.name}` }));
 }
 
 /** 현재 케이스 하중 목록 쓰기 (사용자 케이스 → user[i].items, 기본 케이스 → over[key]) */
@@ -157,6 +157,8 @@ function addCasePopup(ctx) {
     const mark = h('input', { type: 'text', value: 'VV', style: { width: '160px' } });
     const it = h('select', {}, opts.map(o => h('option', { value: o.value }, o.label)));
     it.value = cur.cat === '토압' ? 'Hh' : cur.cat === '활하중' ? 'L' : cur.cat === '고정하중' ? 'D' : 'Hv';
+    // 한계상태설계법: 하중 기호 (DC/EV/LL/EH)
+    if (!opts.some(o => o.value === it.value)) it.value = ({ Hh: 'EH', L: 'LL', D: 'DC', Hv: 'EV' })[it.value] || (opts[0] && opts[0].value);
     const catSel = h('select', { disabled: true }, [h('option', {}, cur.cat)]);
     const row = (l, e) => h('div', { style: { margin: '4px 0' } }, [h('span', { style: { display: 'inline-block', width: '80px' } }, l), e]);
     modal({

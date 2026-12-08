@@ -9,7 +9,7 @@
 
 import { buildPlateMesh, plateLoads } from './plateMesh.js';
 import { loadCases } from './loads.js';
-import { combos as comboList, COMBO_KINDS } from './combos.js';
+import { combos as comboList, kindMeta } from './combos.js';
 import { getDesign } from './design.js';
 import { getChecks, checkCondition } from './loadHelpers.js';
 import { subgrade } from './frame2d.js';
@@ -153,7 +153,7 @@ export function mctText(p, c, bi = 0, opts = {}) {
         for (let i = 0; i < items.length; i += 4) L.push('        ' + items.slice(i, i + 4).join(', '));
     };
     for (const cb of combos) {
-        const meta = COMBO_KINDS.find(x => x.id === cb.kind);
+        const meta = kindMeta(p, cb.kind);
         L.push(`   NAME=${nm(cb.name)}, GEN, ACTIVE, 0, 0, ${meta ? meta.title : cb.kind} ${cb.lc || ''}, 0, 0, 0`);
         pushItems(Object.entries(cb.factors).filter(([, v]) => +v).map(([k, v]) => `ST, ${nm(k)}, ${+v}`));
     }

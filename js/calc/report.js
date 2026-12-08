@@ -17,7 +17,7 @@
 import { rigidZones } from './rigidZone.js';
 import { getDesign, culvertK, K0, KaRankine } from './design.js';
 import { loadCases } from './loads.js';
-import { combos as comboList, comboTable, COMBO_KINDS } from './combos.js';
+import { combos as comboList, comboTable, comboKinds } from './combos.js';
 import { toSolverLoad } from './frameModel.js';
 import { designForces } from './designForces.js';
 import { flexure, requiredAs, pmCheck, shear as rcShear, crack as rcCrack, shrinkageRatio } from './rcDesign.js';
@@ -112,6 +112,31 @@ function ctxFor(rep, k) {
 function chDesign(rep, doc) {
     const d = rep.d, e = d.env, cu = d.culvert;
     doc.h2('적용기준');
+    if (e.method === '한계상태설계법') {
+        doc.table([['구분', '내용']], [
+            ['설계방법', '한계상태설계법'],
+            ['적용기준', '도로교 설계기준(한계상태설계법) KDS 24 10 11, 콘크리트교 설계기준 KDS 24 14 21, 도로암거 KDS 44 90 00, 하중조합 KDS 24 12 11'],
+            ['구조해석', `2D Frame 해석 (내장 해석기, 지반스프링 ${d.opt.soil2dStatic})`],
+        ]);
+        doc.note('※ 하중계수·하중조합과 재료는 한계상태설계법으로 산정합니다. 단면검토(휨·전단·사용성)의 한계상태설계 식은 개발 중이며(개발계획서 L-3~L-6), 지금은 강도설계법 식으로 검토합니다.');
+        const m = e.lsd;
+        doc.h2('사용재료 (KDS 24 14 21)');
+        doc.table([['구분', '기호', '값', '단위']], [
+            ['콘크리트 설계기준압축강도', 'fck', num(m.fck, 1), 'MPa'],
+            ['평균압축강도', 'fcm = fck + Δf', num(m.fcm, 1), 'MPa'],
+            ['콘크리트 탄성계수', 'Ec', num(e.Ec, 0), 'MPa'],
+            ['평균인장강도', 'fctm = 0.30·fcm^(2/3)', num(m.fctm, 2), 'MPa'],
+            ['기준인장강도', 'fctk = 0.7·fctm', num(m.fctk, 2), 'MPa'],
+            ['철근 항복강도', 'fy', num(e.fy, 1), 'MPa'],
+            ['철근 탄성계수', 'Es', num(e.Es, 0), 'MPa'],
+            ['탄성계수비', 'n = Es/Ec', String(m.n), ''],
+            ['극한변형률', 'εcu', num(m.ecu, 4), ''],
+            ['응력블록 계수', 'α / β', `${m.alpha.toFixed(2)} / ${m.beta.toFixed(2)}`, ''],
+            ['재료계수 (극한한계상태)', 'φc / φs', `${m.phi.ult.c.toFixed(2)} / ${m.phi.ult.s.toFixed(2)}`, ''],
+            ['재료계수 (극단상황한계상태)', 'φc / φs', `${m.phi.ext.c.toFixed(2)} / ${m.phi.ext.s.toFixed(2)}`, ''],
+        ]);
+        doc.eq(`Ec = ${e.EcAuto !== false ? '8500·∛fcm = 8500·∛' + m.fcm.toFixed(1) + ' = ' : ''}${f0(e.Ec)} MPa`);
+    } else {
     doc.table([['구분', '내용']], [
         ['설계기준', e.code],
         ['콘크리트 기준', e.kci === 'KCI2003' ? '콘크리트구조설계기준 (2003)' : '콘크리트구조설계기준 (2007)'],
@@ -130,6 +155,7 @@ function chDesign(rep, doc) {
         ['강도감소계수 (전단)', 'φv', num(e.phiV, 2), ''],
     ]);
     doc.eq(`Ec = ${e.EcAuto !== false ? e.ecFormula + ' = ' : ''}${f0(e.Ec)} MPa`);
+    }
     doc.h2('단위중량');
     doc.table([['구분', '단위중량 (kN/m³)']], [
         ['철근콘크리트', num(e.gRC, 1)], ['무근콘크리트', num(e.gPlain, 1)], ['강재', num(e.gSteel, 1)],
@@ -215,7 +241,7 @@ function chLoads(rep, doc, x) {
 function chCombos(rep, doc, x) {
     let list = [];
     try { list = comboList(rep.p, rep.c, x.k); } catch (e) { doc.note('하중조합 오류: ' + e.message); return; }
-    for (const kd of COMBO_KINDS) {
+    for (const kd of comboKinds(rep.p)) {
         if (!list.some(cb => cb.kind === kd.id)) continue;
         const t = comboTable(rep.p, rep.c, kd.id, x.k);
         doc.h2(`${kd.title} 조합 (${kd.prefix})`);
