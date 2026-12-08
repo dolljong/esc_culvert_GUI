@@ -121,6 +121,7 @@ export function designForces(p, c, k = 0) {
         return (ia < 0 ? 10 : ia) - (ib < 0 ? 10 : ib) || a.localeCompare(b);
     });
     const svc = r.combos.some(x => x.kind === 'service') ? ['service'] : ['factored'];
+    const svc5 = r.combos.some(x => x.kind === 'serviceV') ? ['serviceV'] : null;   // 한계상태: 사용한계상태Ⅴ
     for (const id of ids) {
         const info = groupInfo(r, id);
         const custom = sc.custom && sc.custom[k] && sc.custom[k][id];
@@ -151,11 +152,20 @@ export function designForces(p, c, k = 0) {
                 const f = tensionFace(id, v);
                 if (Math.abs(v) > Math.abs(Ms[f])) Ms[f] = v;
             }
+            const Ms5 = { A: 0, B: 0 };
+            if (svc5) {
+                const e5 = r.envelope(svc5, id, col.s);
+                for (const v of [e5.Mmax, e5.Mmin]) {
+                    if (!isFinite(v)) continue;
+                    const f = tensionFace(id, v);
+                    if (Math.abs(v) > Math.abs(Ms5[f])) Ms5[f] = v;
+                }
+            }
             const gV = governingV(r, id, col.sV ?? col.s, col.modelV || '자동');
             return {
                 ...col,
                 govModel: gv.model, modelOf, byModel, Vby,
-                M, Ms, N: Nat, comb,
+                M, Ms, Ms5, N: Nat, comb,
                 V: gV ? gV.V : 0, NV: gV ? gV.N : 0, combV: gV ? gV.at : '', govModelV: gV ? gV.model : '-',
             };
         });

@@ -15,12 +15,13 @@
 //   cell = 문자열 | 숫자 | { v, cls:'ok'|'ng'|'num', cs, rs, dec }
 
 import { rigidZones } from './rigidZone.js';
-import { getDesign, culvertK, K0, KaRankine } from './design.js';
+import { getDesign, culvertK, K0, KaRankine, isLsd } from './design.js';
 import { loadCases } from './loads.js';
 import { combos as comboList, comboTable, comboKinds } from './combos.js';
 import { toSolverLoad } from './frameModel.js';
 import { designForces } from './designForces.js';
 import { flexure, requiredAs, pmCheck, shear as rcShear, crack as rcCrack, shrinkageRatio } from './rcDesign.js';
+import { flexureLsd, requiredAsLsd, pmCheckLsd, shearLsd, serviceLsd } from './rcLsd.js';
 import { mainBarLayout, steelAt, barArea, barD, memberThickness, hText, fyOfCat } from './rebar.js';
 import { horzLayout, horzAsAt, getHorzSet } from './rebarHorz.js';
 import { horzCheck } from './rebarCheck.js';
@@ -118,7 +119,7 @@ function chDesign(rep, doc) {
             ['적용기준', '도로교 설계기준(한계상태설계법) KDS 24 10 11, 콘크리트교 설계기준 KDS 24 14 21, 도로암거 KDS 44 90 00, 하중조합 KDS 24 12 11'],
             ['구조해석', `2D Frame 해석 (내장 해석기, 지반스프링 ${d.opt.soil2dStatic})`],
         ]);
-        doc.note('※ 하중계수·하중조합과 재료는 한계상태설계법으로 산정합니다. 단면검토(휨·전단·사용성)의 한계상태설계 식은 개발 중이며(개발계획서 L-3~L-6), 지금은 강도설계법 식으로 검토합니다.');
+        doc.note('※ 본체 단면검토(휨·휨압축·전단·사용성)는 KDS 24 14 21 한계상태 식으로 검토합니다. 날개벽·접속슬래브·기둥·종방향 거더와 절점부·수축온도철근은 아직 강도설계법 식입니다 (개발계획서 L-8, L-9, L-12).');
         const m = e.lsd;
         doc.h2('사용재료 (KDS 24 14 21)');
         doc.table([['구분', '기호', '값', '단위']], [
@@ -450,6 +451,29 @@ export function faceGoverning(r, gid, col) {
     return out;
 }
 
+/** 한계상태: 면별·해석모델별 최대 모멘트 { 모델: { M:{A,B}, N:{A,B}, comb:{A,B} } } (극한 = 상시, 극단 = 지진) */
+export function faceByModel(r, gid, col) {
+    const out = {};
+    const models = !col.model || col.model === '자동' ? Object.keys(MODEL_KINDS) : [col.model];
+    for (const m of models) {
+        const kinds = (MODEL_KINDS[m] || []).filter(k => r.combos.some(x => x.kind === k));
+        if (!kinds.length) continue;
+        const e = r.envelope(kinds, gid, col.s);
+        const o = { M: { A: 0, B: 0 }, N: { A: 0, B: 0 }, comb: { A: '', B: '' } };
+        for (const [v, n, nm] of [[e.Mmax, e.at.MmaxN, e.at.Mmax], [e.Mmin, e.at.MminN, e.at.Mmin]]) {
+            if (!isFinite(v) || Math.abs(v) < 1e-9) continue;
+            const f = tensionFace(gid, v);
+            if (Math.abs(v) > Math.abs(o.M[f])) { o.M[f] = v; o.N[f] = n; o.comb[f] = nm; }
+        }
+        out[m] = o;
+    }
+    return out;
+}
+
+/** 한계상태 재료계수: 상시 = 극한한계상태, 지진 = 극단상황한계상태 */
+const lsdPhi = (lsd, model) => (model === '상시' || model === '-' || !model ? lsd.phi.ult : lsd.phi.ext);
+const lsdState = (model) => (model === '상시' || model === '-' || !model ? '극한' : '극단');
+
 /**
  * 보고서 없이 검토단면 k 의 단면검토 결과 (자동 배근 등에서 사용).
  * df 를 주면 해석을 다시 하지 않는다 (배근만 바뀐 경우). 반환 { rows, df, layout, bi }
@@ -469,6 +493,7 @@ export function memberResults(rep, x) {
     if (!df) return [];
     const d = rep.d, e = d.env;
     const fck = +e.fck, fy = +e.fy, code = e.kci;
+    const lsd = isLsd(d) && !!e.lsd;
     const fm = df.r.model.fm;
     const g = x.g;
     const lay = x.layout;
@@ -490,9 +515,17 @@ export function memberResults(rep, x) {
             const hEff = useHaunch ? slabHaunchEff(g, grp.id, sR + slabXRef(g)) : 0;
             const hb = h;
             const hf = h + hEff;
+            const byM = lsd ? faceByModel(df.r, grp.id, col) : null;
             for (const AB of ['A', 'B']) {
-                const Mu = Math.abs(gov.M[AB] || 0);
+              // 강도설계: 지배 모델 1행, 한계상태: 극한(상시)·극단(지진) 모델별 행
+              const cands = lsd
+                  ? Object.entries(byM).map(([m, o]) => ({ Mu: Math.abs(o.M[AB] || 0), N: o.N[AB] || 0, comb: o.comb[AB], model: m }))
+                  : [{ Mu: Math.abs(gov.M[AB] || 0), N: gov.N[AB] || 0, comb: gov.comb[AB], model: gov.model[AB] }];
+              let first = true;
+              for (const cand of cands) {
+                const Mu = cand.Mu;
                 if (Mu < 1e-3) continue;
+                const phiL = lsd ? lsdPhi(e.lsd, cand.model) : null;
                 const fk = faceKey(grp.id, AB);
                 let st = lay ? steelAt(lay, mem, fk, sR) : { As: 0, cover: 80, bars: [] };
                 let bars = st.As > 0 ? barText(st) : '';
@@ -504,42 +537,51 @@ export function memberResults(rep, x) {
                 }
                 const As = st.As, dd = hf - st.cover;
                 const sec = { b: 1000, h: hf, d: dd, As, fck, fy, code };
-                const fl = flexure(sec);
+                const fl = lsd ? flexureLsd(sec, e.lsd, phiL) : flexure(sec);
                 const MuN = Mu * 1e6;
-                const AsReq = requiredAs(sec, MuN);
-                const Pu = -(gov.N[AB] || 0);   // 압축 +
+                const AsReq = lsd ? requiredAsLsd(sec, e.lsd, phiL, MuN) : requiredAs(sec, MuN);
+                const Pu = -cand.N;   // 압축 +
                 let pm = null;
                 if (asColumn && Math.abs(Pu) > 1e-3) {
                     const opp = AB === 'A' ? 'B' : 'A';
                     const stC = lay ? steelAt(lay, mem, faceKey(grp.id, opp), sR) : { As: 0, cover: 80 };
                     const layers = [{ As, d: dd }];
                     if (stC.As > 0) layers.push({ As: stC.As, d: stC.cover });
-                    try { pm = pmCheck({ b: 1000, h: hf, fck, fy, code, layers }, Pu * 1e3, MuN); } catch { pm = null; }
+                    try {
+                        pm = lsd ? pmCheckLsd({ b: 1000, h: hf, layers }, e.lsd, phiL, Pu * 1e3, MuN)
+                            : pmCheck({ b: 1000, h: hf, fck, fy, code, layers }, Pu * 1e3, MuN);
+                    } catch { pm = null; }
                 }
                 const phiMn = pm ? pm.phiMn / 1e6 : fl.phiMn / 1e6;
-                const okM = phiMn >= Mu;
+                const okM = phiMn >= Mu && (!pm || !lsd || pm.ok);
                 const rhoReq = AsReq / (1000 * dd);
                 const okRhoMin = fl.rho >= fl.rhoMin || As >= 4 / 3 * AsReq;
-                const okRhoMax = pm ? true : fl.rho <= fl.rhoMax;
-                // 균열
+                // 한계상태: 최대철근 = ρ ≤ 0.04 와 연성 (c ≤ c_max, εs ≥ εyd)
+                const okRhoMax = pm ? true : fl.rho <= fl.rhoMax && (!lsd || (fl.okC && fl.okEs));
+                // 균열 (한계상태: 극한 행의 슬래브만 — ACulvert 사용성 검토)
                 let cr = null, crIn = null;
-                const Ms = Math.abs(col.Ms[AB] || 0);
+                const Ms = lsd && (!first || !grp.isSlab) ? 0 : Math.abs(col.Ms[AB] || 0);
                 if (Ms > 1e-6) {
                     const dia = st.bars[0] ? st.bars[0].dia : DEFAULT_BAR.dia;
                     const perM = st.bars.length ? st.bars.reduce((a, b) => a + b.perMeter, 0) : 1000 / DEFAULT_BAR.ctc;
                     const spacing = 1000 / perM;
                     crIn = { dia, db: barD(dia), perM, spacing, cc: Math.max(10, st.cover - barD(dia) / 2), dc: st.cover };
                     try {
-                        cr = rcCrack({ ...sec, cover: crIn.cc, dc: st.cover, spacing, env: envName(e.corrosion), Ec: e.Ec }, Ms * 1e6);
+                        cr = lsd
+                            ? serviceLsd({ ...sec, db: crIn.db, spacing }, e.lsd, Ms * 1e6, Math.abs((col.Ms5 || {})[AB] || 0) * 1e6 || Ms * 1e6, 0, { wk: 0.3 })
+                            : rcCrack({ ...sec, cover: crIn.cc, dc: st.cover, spacing, env: envName(e.corrosion), Ec: e.Ec }, Ms * 1e6);
                     } catch { cr = null; }
                 }
+                first = false;
                 out.push({
                     gid: grp.id, member: grp.label, isSlab: grp.isSlab, pos: `${col.label}${grp.isSlab ? ` (${col.span + 1}경간)` : ''}`,
                     face: grp.faces[AB === 'A' ? 0 : 1], h: hf, hBase: hb, hEff, dBase: hb - st.cover, d: dd, As, bars, assumed, cover: st.cover,
-                    Mu, Pu, Ms, comb: gov.comb[AB], model: gov.model[AB], fl, pm, phiMn, okM, AsReq, rhoReq, okRhoMin, okRhoMax, cr, crIn,
-                    sf: Mu > 0 ? phiMn / Mu : Infinity,
+                    Mu, Pu, Ms, Ms5: lsd ? Math.abs((col.Ms5 || {})[AB] || 0) : 0, comb: cand.comb, model: cand.model, fl, pm, phiMn, okM, AsReq, rhoReq, okRhoMin, okRhoMax, cr, crIn,
+                    sf: Mu > 0 ? (pm && lsd && Pu > 0 ? Math.min(pm.sf, phiMn / Mu) : phiMn / Mu) : Infinity,
+                    state: lsd ? lsdState(cand.model) : null,
                     col, colKey: `${grp.id}|${col.label}|${col.span}`, sR, fk, mem,
                 });
+              }
             }
         }
     }
@@ -604,6 +646,25 @@ export function memberResults(rep, x) {
             const spacing = spacingAt(SM.pos, sS);
             if (spacing) bar = { dia: SM.cfg.dia, spacing, Av: SM.legs * barArea(SM.cfg.dia) * 1000 / SM.pitch, legs: SM.legs, pitch: SM.pitch };
         }
+        if (lsd) {
+            // 한계상태 (KDS 24 14 21 4.3): Vcd·Vcd,min, 전단철근은 가변각 트러스. 슬래브·벽체 모두 축압축 fn 반영
+            const phiV = lsdPhi(e.lsd, col.govModelV);
+            const secL = { ...sec, As: r.As };
+            const NuL = N;
+            const shL = shearLsd(secL, e.lsd, phiV, Vu * 1e3, NuL * 1e3, bar ? { Av: bar.Av, s: bar.spacing, fvy: fy } : {});
+            const needBar = shL.needBar;
+            const rhoV = bar ? bar.Av / (bar.spacing * 1000) : 0;
+            const okMin = needBar ? (bar ? rhoV >= shL.rhoVMin - 1e-12 : false) : true;
+            const chkGap = !!bar && needBar;
+            const okS = chkGap ? bar.spacing <= shL.sMax + 1e-6 : true;
+            const okV = Vu * 1e3 <= shL.Vr + 1e-6;
+            r.shear = {
+                Vu, Nu: NuL, phiVc: shL.Vcd / 1e3, phiVn: shL.Vr / 1e3, ok: okV && okS && okMin,
+                okV, okS, okMin, chkGap, sMax: shL.sMax, AvMin: bar ? shL.rhoVMin * bar.spacing * 1000 : null, bar, needBar, half: needBar, needMin: needBar,
+                coef: null, sh: shL, comb: col.combV, d: r.dBase, h: r.hBase, lsd: true, state: lsdState(col.govModelV), rhoV,
+            };
+            continue;
+        }
         const sh0 = rcShear(sec, Vu * 1e3, Nu * 1e3, { coef });
         const sh = bar ? rcShear(sec, Vu * 1e3, Nu * 1e3, { coef, Av: bar.Av, s: bar.spacing, fyt: fy }) : sh0;
         const phiVc = sh0.phiVc / 1e3, phiVn = sh.phiVn / 1e3;
@@ -635,9 +696,102 @@ function resOf(rep, x) {
     return x.memberRes;
 }
 
+/** 한계상태 단면검토 (KDS 24 14 21) — ACulvert '단면검토 및 철근량 산정' / '휨압축단면 검토' / '전단' 형식 */
+function chMembersLsd(rep, doc, x, res) {
+    const e = rep.d.env, m = e.lsd;
+    doc.h2('설계요약표');
+    doc.table([['부재', '위치', '인장면', '한계상태', 'd (mm)', 'Mu (kN·m)', 'Mr (kN·m)', 'As,req (mm²)', 'As,use (mm²)', '사용철근', '안전율', '휨', '철근비·연성']],
+        res.map(r => [r.member, r.pos, r.face, r.state, num(r.d, 1), num(r.Mu, 3), num(r.phiMn, 3), isFinite(r.AsReq) ? num(r.AsReq, 1) : '단면부족', num(r.As, 1), r.bars, num(r.sf, 3), OK(r.okM), OK(r.okRhoMin && r.okRhoMax)]));
+    const nNG = res.filter(r => !r.okM || !r.okRhoMin || !r.okRhoMax || (r.shear && !r.shear.ok) || (r.cr && !r.cr.ok)).length;
+    doc.p(nNG ? `검토 결과 N.G 항목 ${nNG}개 — 배근 또는 단면을 조정하십시오.` : '모든 검토 위치에서 O.K');
+    if (res.some(r => r.assumed)) doc.note(`※ 배근 입력이 없는 위치는 ${DEFAULT_BAR.dia}@${DEFAULT_BAR.ctc} 로 가정하였음.`);
+
+    doc.h2('설계 정수');
+    doc.eq(`fck = ${e.fck} MPa, fy = ${e.fy} MPa, Es = ${e.Es} MPa, εcu = ${f4(m.ecu)}, α = ${f2(m.alpha)}, β = ${f2(m.beta)}, 단위폭 b = 1000 mm`);
+    doc.eq(`재료계수 : 극한한계상태 φc = ${f2(m.phi.ult.c)}, φs = ${f2(m.phi.ult.s)} / 극단상황한계상태 φc = ${f2(m.phi.ext.c)}, φs = ${f2(m.phi.ext.s)}`);
+    doc.eq('필요철근량 : β·φs²·fy² / (α·φc·0.85·fck·b) · As² − φs·fy·d·As + Mu = 0');
+    doc.eq('c = φs·As·fy / (α·φc·0.85·fck·b),  c_max = (δ·εcu/0.0033 − 0.6)·d (δ = 1.0),  εs = (d − c)/c·εcu ≥ εyd = φs·fy/Es,  Mr = As·φs·fy·(d − β·c)');
+    doc.eq('As,min = max(0.25√fck/fy, 1.4/fy)·b·d 또는 4/3·As,req,  As,max = 0.04·b·d');
+
+    let cur = null;
+    for (const r of res) {
+        if (r.member !== cur) { doc.h2(`${r.member}`); cur = r.member; }
+        const fl = r.fl, ph = fl.phiMat;
+        doc.h3(`${r.pos} — ${r.face} 인장, ${r.state}한계상태 (${r.comb || '-'})`);
+        doc.eq(`단면 : b = 1000 mm, h = ${r.hEff > 0.5 ? `${f0(r.hBase)} + 헌치유효 ${f1(r.hEff)} = ` : ''}${f1(r.h)} mm, d = ${f1(r.d)} mm, φc = ${f2(ph.c)}, φs = ${f2(ph.s)}`);
+        doc.eq(`사용철근 : ${r.bars}  →  As = ${f2(r.As)} mm²,  Mu = ${f3(r.Mu)} kN·m${r.Pu ? `, Pu = ${f3(r.Pu)} kN` : ''}`);
+        doc.eq(`As,req = ${isFinite(r.AsReq) ? f1(r.AsReq) : '단면부족'} mm²,  As,min = ${f1(fl.rhoMin * 1000 * r.d)} mm² (4/3·As,req = ${isFinite(r.AsReq) ? f1(4 / 3 * r.AsReq) : '-'}),  As,max = ${f1(0.04 * 1000 * r.d)} mm²`);
+        doc.eq(`c = ${f2(ph.s)} × ${f2(r.As)} × ${e.fy} / (${f2(m.alpha)} × ${f2(ph.c)} × 0.85 × ${e.fck} × 1000) = ${f2(fl.c)} mm ${fl.okC ? '≤' : '>'} c_max = ${f1(fl.cMax)} mm`);
+        doc.eq(`εs = (${f1(r.d)} − ${f2(fl.c)}) / ${f2(fl.c)} × ${m.ecu} = ${f4(fl.es)} ${fl.okEs ? '≥' : '<'} εyd = ${f4(fl.eyd)}`);
+        if (r.pm) {
+            const pm = r.pm;
+            doc.eq(`휨압축 : 소성중심 ${f3(pm.xp)} mm, cb = ${f2(pm.cb)} mm, Pb = ${f3(pm.Pb / 1e3)} kN, Mb = ${f3(pm.Mb / 1e6)} kN·m, eb = ${f3(pm.eb)} mm`);
+            doc.eq(`e = Mu/Pu = ${f3(pm.e)} mm (≥ max(h/30, 20) = ${f1(pm.eMin)}) → ${pm.tensionFail ? '인장 파괴' : '압축 파괴'}, 반복시산 c = ${f2(pm.c)} mm`);
+            doc.eq(`Pn = ${f3(pm.Pn / 1e3)} kN ${pm.Pn / 1e3 >= r.Pu ? '≥' : '<'} Pu = ${f3(r.Pu)} kN,  Mn = ${f3(pm.Mn / 1e6)} kN·m ${pm.Mn / 1e6 >= r.Mu ? '≥' : '<'} Mu = ${f3(r.Mu)} kN·m`);
+        } else {
+            doc.eq(`Mr = ${f2(r.As)} × ${f2(ph.s)} × ${e.fy} × (${f1(r.d)} − ${f2(m.beta)} × ${f2(fl.c)}) = ${f3(r.phiMn)} kN·m ${r.okM ? '≥' : '<'} Mu = ${f3(r.Mu)} kN·m (S.F ${f3(r.sf)})`);
+        }
+        doc.blocks.push({ t: 'eqk', text: `☞ 휨 ${r.okM ? 'O.K' : 'N.G'},  철근비·연성 ${r.okRhoMin && r.okRhoMax ? 'O.K' : 'N.G'}${r.cr ? `,  사용성 ${r.cr.ok ? 'O.K' : 'N.G'} — 상세는 '사용성 검토' 참조` : ''}` });
+    }
+    // 전단
+    doc.h2('전단 검토');
+    doc.eq('Vcd = [0.85·φc·k·(ρ·fck)^(1/3) + 0.15·fn]·b·d ≥ Vcd,min = (0.4·φc·fctk + 0.15·fn)·b·d,  k = 1 + √(200/d) ≤ 2,  ρ = As/(b·d) ≤ 0.02,  fn = Nu/Ag ≤ 0.2·φc·fck');
+    doc.eq('Vu > Vcd 이면 전단철근 (가변각 트러스) : cotθ = Vu/(φs·fvy·z)·s/Av (1.0 ~ 2.5), Vsd = φs·fvy·Av·z/s·cotθ, Vsd,max = ν·φc·fck·b·z/(cotθ + tanθ), ν = 0.6(1 − fck/250), z = 0.9d');
+    doc.eq(`ρv,min = 0.08√fck/fvy = ${f5(0.08 * Math.sqrt(m.fck) / m.fy)},  Smax = min(0.75d, 600) mm`);
+    const shRows = [];
+    const seen = new Set();
+    for (const r of res) {
+        if (!r.shear || seen.has(r.colKey)) continue;
+        seen.add(r.colKey);
+        const s = r.shear, sh = s.sh;
+        const barTxt = s.bar ? `${s.bar.dia} ${s.bar.legs}다리 @${f0(s.bar.spacing)}` : '-';
+        shRows.push([r.member, r.pos, s.state, num(s.d, 1), num(s.Nu, 2), num(s.Vu, 3), num(sh.Vcd / 1e3, 3), s.needBar ? '필요' : '불필요', barTxt,
+            s.needBar && s.bar ? num(sh.Vsd / 1e3, 3) : '-', s.needBar && s.bar ? num(sh.VsdMax / 1e3, 3) : '-',
+            s.needBar ? (s.bar ? `${f5(s.rhoV)} / ${f5(sh.rhoVMin)}` : '배치 없음') : '-', s.chkGap ? `${f0(s.bar.spacing)} / ${f0(s.sMax)}` : '-', OK(s.ok)]);
+    }
+    doc.table([['부재', '위치', '한계상태', 'd (mm)', 'Nu (kN)', 'Vu (kN)', 'Vcd (kN)', '전단보강', '전단철근', 'Vsd (kN)', 'Vsd,max (kN)', 'ρv / ρv,min', 'S / Smax', '판정']], shRows);
+}
+
+/** 한계상태 사용성 검토 (KDS 24 14 21 4.2.3) — ACulvert '사용성 검토' 형식 */
+function chServiceLsd(rep, doc, x, res) {
+    const e = rep.d.env, m = e.lsd;
+    doc.h2('(1) 균열 검토');
+    doc.table([['부재', '위치', '인장면', '균열', 'd (mm)', 'M 사용Ⅴ (kN·m)', 'As,min (mm²)', 'As,use (mm²)', 'fs,max (MPa)', 'fs (MPa)', '판정']],
+        res.map(r => {
+            const c = r.cr;
+            return [r.member, r.pos, r.face, c.cracked ? '균열' : '비균열', num(r.d, 1), num(r.Ms5 || r.Ms, 3),
+                c.minAs ? num(c.minAs.AsMin, 1) : '-', c.minAs ? num(r.As, 1) : '-', c.ind ? num(c.ind.fsMax, 0) : '-', c.ind ? num(c.ind.fs, 1) : '-', OK(c.ok)];
+        }));
+    doc.note('균열 판정은 사용한계상태Ⅰ, 응력 한계는 사용Ⅰ (fc ≤ 0.60fck, fs ≤ 0.80fy)·사용Ⅴ (fc ≤ 0.45fck), 간접 균열 검토는 사용한계상태Ⅴ 철근 응력. 설계등급 E, 한계균열폭 0.3 mm. 벽체는 검토하지 않는다 (ACulvert 와 같음).');
+    let cur = null;
+    for (const r of res) {
+        if (r.member !== cur) { doc.h2(`${r.member}`); cur = r.member; }
+        const c = r.cr, ci = r.crIn || {};
+        const n = c.n;
+        doc.h3(`${r.pos} — ${r.face} 인장`);
+        doc.eq(`① 균열 발생 여부 : ft = M/(b·h²/6) = ${f3(r.Ms)} × 10⁶ / (1000 × ${f1(r.h)}² / 6) = ${f3(c.ft)} MPa ${c.cracked ? '≥' : '<'} fctk = ${f3(c.fctk)} MPa → ${c.cracked ? '균열 단면' : '비균열 단면 (응력만 검토)'}`);
+        if (c.cracked) {
+            doc.eq(`② 응력 : n = ${n}, x = −nAs/b + nAs/b·√(1 + 2bd/(nAs)) = ${f1(c.xCr)} mm, k = x/d = ${f3(c.st1.k)}`);
+            doc.eq(`fc = 2M/((1 − k/3)·b·x·d) : 사용Ⅰ ${f3(c.st1.fc)} ${c.st1.fc <= c.fcLim1 ? '≤' : '>'} ${f1(c.fcLim1)} (0.60fck),  사용Ⅴ ${f3(c.st5.fc)} ${c.st5.fc <= c.fcLim5 ? '≤' : '>'} ${f1(c.fcLim5)} (0.45fck) MPa`);
+            doc.eq(`fs = M/(As·(1 − k/3)·d) : 사용Ⅰ ${f3(c.st1.fs)} ${c.okFs ? '≤' : '>'} ${f1(c.fsLim)} (0.80fy),  사용Ⅴ ${f3(c.st5.fs)} MPa`);
+            const a = c.minAs;
+            doc.eq(`③ 최소철근량 As,min = kc·k·Act·fctm/fy = ${f3(a.kc)} × ${f3(a.k)} × ${f0(a.Act)} × ${f3(m.fctm)} / ${e.fy} = ${f1(a.AsMin)} mm² ${a.ok ? '≤' : '>'} As,use = ${f1(r.As)} mm²`);
+            doc.eq(`Act = min[2.5(h − d), (h − x)/3, h/2]·b,  k = 0.65 + 0.35(800 − h)/500 (h 300~800),  kc = 0.4[1 − fn/(k1·(h/h')·fctm)], k1 = 1.5`);
+            const ind = c.ind;
+            doc.eq(`④ 간접 균열 검토 : 철근 지름 ${f0(ind.db)} mm → fs = ${f0(ind.fsDia)} MPa, 간격 ${f0(ind.spacing)} mm → fs = ${f0(ind.fsS)} MPa, MAX = ${f0(ind.fsMax)} ${ind.ok ? '≥' : '<'} fs (사용Ⅴ) = ${f1(ind.fs)} MPa`);
+        } else {
+            doc.eq(`② 환산단면 : n = ${n}, c = ${f1(c.st1.c)} mm, I = ${f0(c.st1.I)} mm⁴`);
+            doc.eq(`fc = M·c/I = ${f3(c.st1.fc)} ${c.st1.fc <= c.fcLim1 ? '≤' : '>'} ${f1(c.fcLim1)} MPa (0.60fck),  fs = n·M·(d − c)/I = ${f3(c.st1.fs)} ${c.okFs ? '≤' : '>'} ${f1(c.fsLim)} MPa (0.80fy)`);
+        }
+        void ci;
+        doc.blocks.push({ t: 'eqk', text: `☞ 사용성 : ${c.ok ? 'O.K' : 'N.G'}` });
+    }
+}
+
 function chMembers(rep, doc, x) {
     const res = resOf(rep, x);
     if (!res.length) { doc.note('단면검토 결과 없음: ' + (x.dfError || '해석 결과 없음')); return; }
+    if (isLsd(rep.d) && rep.d.env.lsd) { chMembersLsd(rep, doc, x, res); return; }
     const e = rep.d.env;
     x.memberRes = res;
     doc.h2('설계요약표');
@@ -765,6 +919,7 @@ function selfWeightTable(rep, doc, x) {
 function chService(rep, doc, x) {
     const res = resOf(rep, x).filter(r => r.cr);
     if (!res.length) { doc.note('사용하중 모멘트가 없어 균열 검토 위치가 없습니다.'); return; }
+    if (res[0].cr.lsd) { chServiceLsd(rep, doc, x, res); return; }
     const e = rep.d.env;
     const kci = e.kci || 'KCI2007';
     const fsCap = 2 / 3 * e.fy;
