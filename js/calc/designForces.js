@@ -14,6 +14,8 @@
 import { analyze } from './frame2d.js';
 import { getDesign } from './design.js';
 
+/** 단부(우각부) 휨 검토 위치: 부재 연단 | 절점 (골조 교점 — ACulvert) */
+export const MOMENT_AT_OPTS = ['부재 연단', '절점 (골조 교점)'];
 export const WALL_SHEAR_OPTS = ['연단', '슬래브연단에서 d위치', '슬래브연단에서 d/2위치'];
 export const SLAB_SHEAR_OPTS = ['연단', '벽체 연단에서 d위치', '벽체 연단에서 d/2위치'];
 export const MODEL_OPTS = ['자동', '상시', '지진(기능)', '지진(붕괴)'];
@@ -49,9 +51,11 @@ function defaultCols(r, id, d) {
         for (let i = 0; i < xs.length - 1; i++) {
             const tl = (ws[i] ? ws[i].t : 0) / 2000, tr = (ws[i + 1] ? ws[i + 1].t : 0) / 2000;
             const fl = xs[i] + tl, fr = xs[i + 1] - tr;
-            cols.push({ label: '좌측', span: i, s: fl, model: '자동', faceA: true, faceB: false, sV: fl + shOff, modelV: '자동', faceV: 'A' });
+            // 단부 휨 검토 위치: 벽체 연단(기본) | 절점(골조 교점 — ACulvert)
+            const node = /절점/.test(d.momentAt || '');
+            cols.push({ label: '좌측', span: i, s: node ? xs[i] : fl, model: '자동', faceA: true, faceB: false, sV: fl + shOff, modelV: '자동', faceV: 'A' });
             cols.push({ label: '중앙부', span: i, s: (xs[i] + xs[i + 1]) / 2, model: '자동', faceA: false, faceB: true, sV: (xs[i] + xs[i + 1]) / 2, modelV: '자동', faceV: 'A' });
-            cols.push({ label: '우측', span: i, s: fr, model: '자동', faceA: true, faceB: false, sV: fr - shOff, modelV: '자동', faceV: 'A' });
+            cols.push({ label: '우측', span: i, s: node ? xs[i + 1] : fr, model: '자동', faceA: true, faceB: false, sV: fr - shOff, modelV: '자동', faceV: 'A' });
         }
     } else {
         const L = g.L;
@@ -63,9 +67,10 @@ function defaultCols(r, id, d) {
         const dd = g.t - COVER_D;
         const shOff = /d\/2/.test(d.wallShear) ? dd / 2 : /d위치/.test(d.wallShear) ? dd : 0;
         const startFace = id.startsWith('midU') ? (slabs.find(x => x.id === 'middle') || { t: 0 }).t / 2 : fb;
-        cols.push({ label: '하단', span: 0, s: startFace, model: '자동', faceA: true, faceB: true, sV: startFace + shOff, modelV: '자동', faceV: 'A' });
+        const node = /절점/.test(d.momentAt || '');
+        cols.push({ label: '하단', span: 0, s: node ? 0 : startFace, model: '자동', faceA: true, faceB: true, sV: startFace + shOff, modelV: '자동', faceV: 'A' });
         cols.push({ label: '중앙부', span: 0, s: (startFace + ft) / 2, model: '자동', faceA: false, faceB: true, sV: (startFace + ft) / 2, modelV: '자동', faceV: 'A' });
-        if (r.model.geom.kind !== 'U' || id.startsWith('mid')) cols.push({ label: '상단', span: 0, s: ft, model: '자동', faceA: true, faceB: true, sV: ft - shOff, modelV: '자동', faceV: 'A' });
+        if (r.model.geom.kind !== 'U' || id.startsWith('mid')) cols.push({ label: '상단', span: 0, s: node ? L : ft, model: '자동', faceA: true, faceB: true, sV: ft - shOff, modelV: '자동', faceV: 'A' });
     }
     return cols;
 }
@@ -108,7 +113,7 @@ function governingV(r, id, s, model) {
 }
 
 export function getSecCheck(c) {
-    return { wallShear: '슬래브연단에서 d위치', slabShear: '벽체 연단에서 d위치', custom: {}, ...(c.secCheck || {}) };
+    return { wallShear: '슬래브연단에서 d위치', slabShear: '벽체 연단에서 d위치', momentAt: '부재 연단', custom: {}, ...(c.secCheck || {}) };
 }
 
 export function designForces(p, c, k = 0) {

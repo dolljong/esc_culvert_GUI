@@ -360,6 +360,9 @@ export function acuToProject(r, name = 'ACulvert 가져오기') {
         c.ground = gr;
     }
     if (env.method === '한계상태설계법') r.warnings.push('지진구역·내진등급은 아직 읽지 못합니다. 설계조건 > 내진조건에서 확인하세요 (수로암거 샘플: II 구역·II 등급, S = 0.07).');
+    // ACulvert 해석 모델 (SAP2000 입력 대조): 우각부 강역 없음, 단부 휨은 절점에서, 지진하중 좌·우 양방향 (EQSWL/EQSWR)
+    p.design.opt = { ...(p.design.opt || {}), rigid: false, eqDir: '양쪽에서 재하' };
+    c.secCheck = { ...(c.secCheck || {}), momentAt: '절점 (골조 교점)' };
     // ACulvert 는 연직토압 할증을 토피로 자동 계산한다
     p.design.live.vAuto = true;
     // 검토단면 토피·지하수위 (수동 입력으로 고정)

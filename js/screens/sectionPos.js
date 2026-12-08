@@ -5,7 +5,7 @@ import { Grid } from '../ui/grid.js';
 import { num, lbl, custom } from '../ui/cells.js';
 import { h, button, bCheck, bSelect } from '../ui/dom.js';
 import { COLOR } from '../cad/drawing.js';
-import { designForces, getSecCheck, WALL_SHEAR_OPTS, SLAB_SHEAR_OPTS, MODEL_OPTS } from '../calc/designForces.js';
+import { designForces, getSecCheck, WALL_SHEAR_OPTS, SLAB_SHEAR_OPTS, MODEL_OPTS, MOMENT_AT_OPTS } from '../calc/designForces.js';
 import { getChecks, sectionName } from '../calc/loadHelpers.js';
 import { locate } from '../calc/frameModel.js';
 import { newFrameDrawing, drawOutline, drawDiagram, drawModel, fmt } from '../draw/frameDraw.js';
@@ -67,6 +67,7 @@ export default {
         if (!df) return;
         const sc = getSecCheck(ctx.c);
         el.appendChild(h('div', { class: 'inline-opts', style: { marginBottom: '4px' } }, [
+            h('label', { title: '우각부(슬래브 단부·벽체 상·하단) 휨 검토 단면. 절점 = 골조 교점의 모멘트 (ACulvert 방식)' }, ['단부 휨 검토 위치 ', bSelect(`${ctx.cp}.secCheck.momentAt`, MOMENT_AT_OPTS, { onChange: (x) => store.set(`${ctx.cp}.secCheck.momentAt`, x) })]),
             h('label', {}, ['전단검토시 벽체 위험단면 위치 ', bSelect(`${ctx.cp}.secCheck.wallShear`, WALL_SHEAR_OPTS, { onChange: (x) => store.set(`${ctx.cp}.secCheck.wallShear`, x) })]),
             h('label', {}, ['전단검토시 슬래브 위험단면 위치 ', bSelect(`${ctx.cp}.secCheck.slabShear`, SLAB_SHEAR_OPTS, { onChange: (x) => store.set(`${ctx.cp}.secCheck.slabShear`, x) })]),
         ]));
@@ -113,7 +114,7 @@ export default {
     },
 
     defaults(ctx) {
-        store.set(`${ctx.cp}.secCheck`, { wallShear: '슬래브연단에서 d위치', slabShear: '벽체 연단에서 d위치', custom: {} });
+        store.set(`${ctx.cp}.secCheck`, { wallShear: '슬래브연단에서 d위치', slabShear: '벽체 연단에서 d위치', momentAt: '부재 연단', custom: {} });
     },
 
     draw(ctx, tab) {

@@ -55,6 +55,12 @@ export function slabHaunchEff(g, slab, x) {
     if (!g || g.kind === 'DOUBLE') return 0;
     const hsArr = (g.sec && g.sec.haunch) || [];
     let best = 0;
+    // 벽체 안(절점 검토)이면 가장 가까운 내공 면에서 본다 (ACulvert: 절점 단면 h = t + 헌치/3)
+    if (!g.cells.some(cell => x >= cell.x0 - 1e-6 && x <= cell.x1 + 1e-6)) {
+        let xc = x, dmin = Infinity;
+        for (const cell of g.cells) for (const e of [cell.x0, cell.x1]) if (Math.abs(e - x) < dmin) { dmin = Math.abs(e - x); xc = e; }
+        x = xc;
+    }
     g.cells.forEach((cell, i) => {
         if (x < cell.x0 - 1e-6 || x > cell.x1 + 1e-6) return;
         const hc = hsArr[i] || {};
