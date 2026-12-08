@@ -58,6 +58,7 @@ function lsdItem(cs) {
     if (k === 'DW') return 'DW';
     if (k === 'EV' || k === 'EVW') return 'EV';
     if (k === 'WATERV' || k === 'WATERH' || k === 'BUOYANCY') return 'WA';
+    if (k === 'LIVEAB') return 'LS';
     if (/^LIVE/.test(k)) return 'LL';
     if (/^SOIL/.test(k)) return 'EH';
     if (/^TEMP|^SHRINK/.test(k)) return 'TU';
@@ -102,6 +103,24 @@ export function impactByDepth(D) {
     if (D < 0.6) return 0.2;
     if (D < 0.9) return 0.1;
     return 0;
+}
+
+/** KL-510 노면 활하중 토피표 (도로설계편람, ACulvert 한계상태): [토피 m, kN/m²], 중간 토피는 상위 값 (얕은 쪽 큰 하중) */
+export const KL510_TABLE = [[1, 39], [1.5, 25], [2, 18], [2.5, 14], [3, 11], [3.5, 10]];
+export function kl510(D) {
+    for (const [z, q] of KL510_TABLE) if (D <= z + 1e-9) return q;
+    return 10;
+}
+
+/** 상재활하중 등가 높이 Heq (KDS 18 80 05 표 1.7-3): 벽체높이 1.5 → 1.85, 3.0 → 1.5, 6.0 이상 → 1.15 (선형 보간) */
+export const HEQ_TABLE = [[1.5, 1.85], [3, 1.5], [6, 1.15]];
+export function heqOf(H) {
+    const t = HEQ_TABLE;
+    if (H <= t[0][0]) return t[0][1];
+    for (let i = 1; i < t.length; i++) {
+        if (H <= t[i][0]) { const [x0, y0] = t[i - 1], [x1, y1] = t[i]; return y0 + (y1 - y0) * (H - x0) / (x1 - x0); }
+    }
+    return t[t.length - 1][1];
 }
 
 /**
@@ -272,7 +291,12 @@ export function loadCases(p, c, checkIndex = 0) {
     const tm = cond.mortar, qm = tm * env.gMortar;
     const hs = Math.max(0, zTop - tp - tm);        // 상부 흙 두께
     // 연직토압 할증계수: 수동 입력 또는 자동 αH = 1.05 − 0.025·h ≥ 0.875 (토피 h > 2 m, h ≤ 2 m 는 1.0)
-    const alpha = d.live.vAuto ? (zTop > 2 ? Math.max(0.875, 1.05 - 0.025 * zTop) : 1.0) : (+d.live.vFactor || 1);
+    //   한계상태설계법: α = 1 + 0.2·H/Bo ≤ 1.15 (도로설계편람 308.10, H 토피, Bo 구조물 외측 폭) — 포장·몰탈에도 적용 (ACulvert)
+    const Bo = mm(g.W || 0);
+    const alphaLsd = Bo > 0 ? Math.min(1.15, 1 + 0.2 * zTop / Bo) : 1;
+    const alpha = d.live.vAuto ? (lsd ? alphaLsd : (zTop > 2 ? Math.max(0.875, 1.05 - 0.025 * zTop) : 1.0)) : (+d.live.vFactor || 1);
+    const alphaDW = lsd ? alpha : 1;
+    const alphaTxt = lsd ? `1 + 0.2·H/Bo = 1 + 0.2×${f3(zTop)}/${f3(Bo)} ≤ 1.15` : `1.05 − 0.025×${f3(zTop)} ≥ 0.875`;
     const sur = cond.surcharge || 0;
 
     // ── SW 구체자중 ──
@@ -339,13 +363,14 @@ export function loadCases(p, c, checkIndex = 0) {
         const hWet = withGW ? Math.max(0, hs - hDry) : 0;
         const useDW = part !== 'ev', useEV = part !== 'dw';
         const qsoil = useEV ? alpha * (cu.gFill * hDry + cu.gFillSub * hWet) : 0;
-        const q = (useDW ? qp + qm + sur : 0) + qsoil;
+        const q = (useDW ? alphaDW * (qp + qm) + sur : 0) + qsoil;
         text.push(`검토단면 ${cond.name}: 토피 = ${f3(zTop)} m (지반고 EL.${f3(Gel)} − 구조물상단 EL.${f3(topEl)})`);
         if (useDW && qp > 0) text.push(`포장: ${cond.pave.lines.join(', ')} kN/m²`);
         if (useDW && qm > 0) text.push(`방수몰탈: ${f3(tm)} × ${env.gMortar} = ${f3(qm)} kN/m²`);
+        if (useDW && alphaDW !== 1 && qp + qm > 0) text.push(`포장·몰탈 할증: α × ${f3(qp + qm)} = ${f3(alphaDW)} × ${f3(qp + qm)} = ${f3(alphaDW * (qp + qm))} kN/m² (α = ${alphaTxt})`);
         if (!useEV) { /* 토사 없음 */ }
         else if (withGW && hWet > 0) text.push(`토사: α × (γt × ${f3(hDry)} + γsub × ${f3(hWet)}) = ${alpha} × (${cu.gFill} × ${f3(hDry)} + ${cu.gFillSub} × ${f3(hWet)}) = ${f3(qsoil)} kN/m²`);
-        else text.push(`토사: α × γt × h = ${alpha} × ${cu.gFill} × ${f3(hDry)} = ${f3(qsoil)} kN/m²${alpha !== 1 ? ` (연직토압할증계수 α${d.live.vAuto ? ` = 1.05 − 0.025×${f3(zTop)} ≥ 0.875` : ''})` : ''}`);
+        else text.push(`토사: α × γt × h = ${alpha} × ${cu.gFill} × ${f3(hDry)} = ${f3(qsoil)} kN/m²${alpha !== 1 ? ` (연직토압할증계수 α${d.live.vAuto ? ` = ${alphaTxt}` : ''})` : ''}`);
         if (useDW && sur) text.push(`상재고정하중: ${f3(sur)} kN/m²`);
         text.push(`합계 q = ${f3(q)} kN/m²`);
         if (hasTop) {
@@ -398,7 +423,13 @@ export function loadCases(p, c, checkIndex = 0) {
 
     // ── 활하중 ──
     const moving = hasTop && isMoving(d) ? movingLive(d, { ...movingInfo(c, g, L, WLh, WRh), exposed: hs <= 1e-6 }) : null;
-    const live = moving ? { q: 1, lines: moving.lines, impact: moving.i } : liveSurcharge(d, zTop);
+    let live = moving ? { q: 1, lines: moving.lines, impact: moving.i } : liveSurcharge(d, zTop);
+    // 한계상태설계법 도로 상재하중: KL-510 토피표 (D/Bo ≥ 0.5, ACulvert). D/Bo < 0.5 는 윤하중 분포식 그대로
+    if (lsd && !moving && d.live.kind === '도로' && Bo > 0 && zTop / Bo >= 0.5) {
+        const q = kl510(zTop);
+        live = { q, impact: 0, lines: [`노면 활하중 (KL-510, 도로설계편람 토피표 ${KL510_TABLE.map(([z, v]) => `${z}${z === 3.5 ? ' 이상' : ''}→${v}`).join(', ')} kN/m², 중간 값은 상위 값)`,
+            `D / Bo = ${f3(zTop)} / ${f3(Bo)} = ${f3(zTop / Bo)} ≥ 0.5 → Wl1 = ${f3(q)} kN/m²`] };
+    }
     if (moving) {
         const v0 = moving.variants[0] || { items: [] };
         add({
@@ -421,13 +452,28 @@ export function loadCases(p, c, checkIndex = 0) {
     const kk = culvertK(d);
     {
         const Kh = d.live.kind === '철도' && d.opt.railK04 ? 0.4 : kk.K0;
-        const q = d.live.hLive ? (live.q > 0 ? 10 : 0) * Kh : 0;
+        // 한계상태: 측벽 수평 활하중 Wl2 = Wl1·Ko (ACulvert), 강도설계: 10·Ko
+        const qv = lsd && !moving ? live.q : 10;
+        const q = d.live.hLive ? (live.q > 0 ? qv : 0) * Kh : 0;
         const items = [];
         if (q > 0) for (const w of outerWalls) items.push({ target: w.id, kind: 'dist', w1: +q.toFixed(4), w2: +q.toFixed(4), dir: 'normal' });
+        const kTxt = `K${d.live.kind === '철도' && d.opt.railK04 ? '(0.4)' : 'o'}`;
         add({
             key: 'LIVEFUH', name: '활하중에 의한 수평토압', cat: '토압', item: 'Hh', items,
-            text: d.live.hLive ? [`활하중에 의한 수평토압 = 10 × K${d.live.kind === '철도' && d.opt.railK04 ? '(0.4)' : 'o'} = 10 × ${f3(Kh)} = ${f3(q)} kN/m² (양측벽)`] : ['활하중에 의한 수평토압 적용 안함'],
+            text: d.live.hLive ? [lsd && !moving ? `활하중에 의한 수평토압 Wl2 = Wl1 × ${kTxt} = ${f3(qv)} × ${f3(Kh)} = ${f3(q)} kN/m² (양측벽)` : `활하중에 의한 수평토압 = 10 × ${kTxt} = 10 × ${f3(Kh)} = ${f3(q)} kN/m² (양측벽)`] : ['활하중에 의한 수평토압 적용 안함'],
         });
+        // 한계상태: 상재활하중 LS (등가 높이, KDS 18 80 05 표 1.7-3), q = Ko·γ·Heq 양측벽 등분포 (ACulvert LIVEA-B)
+        if (lsd && outerWalls.length) {
+            const Hw = Gel - botEl;
+            const heq = heqOf(Hw);
+            const qs = kk.K0 * cu.gBack * heq;
+            const it = outerWalls.map(w => ({ target: w.id, kind: 'dist', w1: +qs.toFixed(4), w2: +qs.toFixed(4), dir: 'normal' }));
+            add({
+                key: 'LIVEAB', name: '상재활하중 (LS)', cat: '토압', item: 'Hh', items: it,
+                text: [`벽체 높이 H = 지반고 − 구조물 하단 = ${f3(Gel)} − ${f3(botEl)} = ${f3(Hw)} m → Heq = ${f3(heq)} m (KDS 18 80 05 표 1.7-3: ${HEQ_TABLE.map(([h, v]) => `${h}→${v}`).join(', ')}, 6.0 이상 1.15)`,
+                    `q = Ko × γ × Heq = ${f3(kk.K0)} × ${f3(cu.gBack)} × ${f3(heq)} = ${f3(qs)} kN/m² (양측벽)`],
+            });
+        }
     }
 
     // ── 수평토압 ──
