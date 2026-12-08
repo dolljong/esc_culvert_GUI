@@ -327,7 +327,10 @@ export function loadCases(p, c, checkIndex = 0) {
     const mm = (v) => v / 1000;
     const L = fm.L;
     const hasTop = !!fm.group('top');
-    const WLh = mm(g.WL) / 2, WRh = mm(g.WR) / 2;       // 벽 중심선 바깥 슬래브 길이
+    // 벽 중심선 바깥 슬래브 길이 (내민부 하중을 절점하중으로) — opt.edgeLoad === false 이면 무시 (ACulvert: 중심선 사이만 재하)
+    const WLh0 = mm(g.WL) / 2, WRh0 = mm(g.WR) / 2;
+    const edgeOn = !(d.opt && d.opt.edgeLoad === false);
+    const WLh = edgeOn ? WLh0 : 0, WRh = edgeOn ? WRh0 : 0;
     const wing = g.antiFloat ? { w: mm(g.antiFloat.brW), t: mm(g.antiFloat.t) } : null;
     const Gel = cond.groundEl, topEl = cond.topEl, botEl = cond.botEl;
     const zTop = Gel - topEl;                 // 토피
@@ -476,7 +479,7 @@ export function loadCases(p, c, checkIndex = 0) {
     }
 
     // ── 활하중 ──
-    const moving = hasTop && isMoving(d) ? movingLive(d, { ...movingInfo(c, g, L, WLh, WRh), exposed: hs <= 1e-6 }) : null;
+    const moving = hasTop && isMoving(d) ? movingLive(d, { ...movingInfo(c, g, L, WLh0, WRh0), exposed: hs <= 1e-6 }) : null;
     let live = moving ? { q: 1, lines: moving.lines, impact: moving.i } : liveSurcharge(d, zTop);
     // 한계상태설계법 도로 상재하중: KL-510 토피표 (D/Bo ≥ 0.5, ACulvert). D/Bo < 0.5 는 윤하중 분포식 그대로
     if (lsd && !moving && d.live.kind === '도로' && Bo > 0 && zTop / Bo >= 0.5) {

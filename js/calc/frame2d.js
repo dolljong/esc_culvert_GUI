@@ -198,6 +198,7 @@ export function analyze(p, c, checkIndex = 0, opts = {}) {
         E, springGap: gap, wallGap, kv: sg.kvEq || sg.kv, springMode: d.opt.soil2dSeis, nlFix: d.opt.nlFix, rigid, piles: pilesE,
         wallKh: seisCase ? seisCase.seis.kh : 0,
         shearLambda: seisCase && d.opt.eqShearSpring ? (+d.opt.eqLambda || 1 / 3) : 0,
+        topSpring: !!(seisCase && d.opt.eqTopSpring),
     }), sgP);
 
     // 이동하중: 위치(variant)마다 하중경우를 만든다 (key = 'LIVEMV#3'). 원래 key 는 첫 위치 결과.

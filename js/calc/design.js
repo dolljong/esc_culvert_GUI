@@ -168,6 +168,8 @@ export const DEFAULT_DESIGN = {
         eqInertia: 'a(z)/g',                // 구체 관성력 : 'a(z)/g' | 'KH(1−0.015z)'
         eqKvDyn: false, eqVsRatio: 0.5,     // 지진시 Kv 를 동적 Ed (Vs = 비율 × Vo) 로
         eqShearSpring: false, eqLambda: 1 / 3,   // 상부슬래브·측벽 전단스프링 Ks = λ·K
+        eqTopSpring: false,                 // 상부슬래브 연직 지반스프링 (전주면 스프링, ACulvert 지진시)
+        edgeLoad: true,                     // 벽 중심선 바깥 슬래브 하중을 절점하중으로 (ACulvert: 무시)
         distBase: '사용철근', pileSoil: false, clayVs: 100,
     },
     ratio: {

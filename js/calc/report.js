@@ -465,6 +465,12 @@ export function faceByModel(r, gid, col) {
             const f = tensionFace(gid, v);
             if (Math.abs(v) > Math.abs(o.M[f])) { o.M[f] = v; o.N[f] = n; o.comb[f] = nm; }
         }
+        // 축력 최대(압축 = N 최소) 조합과 그때의 모멘트 — ACulvert 휨압축 '축력 최대' 행
+        o.Nmax = null;
+        if (isFinite(e.Nmin) && e.at.Nmin) {
+            const Mn = e.at.NminM || 0;
+            if (Math.abs(Mn) > 1e-9) o.Nmax = { face: tensionFace(gid, Mn), M: Mn, N: e.Nmin, comb: e.at.Nmin };
+        }
         out[m] = o;
     }
     return out;
@@ -519,7 +525,13 @@ export function memberResults(rep, x) {
             for (const AB of ['A', 'B']) {
               // 강도설계: 지배 모델 1행, 한계상태: 극한(상시)·극단(지진) 모델별 행
               const cands = lsd
-                  ? Object.entries(byM).map(([m, o]) => ({ Mu: Math.abs(o.M[AB] || 0), N: o.N[AB] || 0, comb: o.comb[AB], model: m }))
+                  ? Object.entries(byM).flatMap(([m, o]) => {
+                      const c0 = { Mu: Math.abs(o.M[AB] || 0), N: o.N[AB] || 0, comb: o.comb[AB], model: m, govBy: asColumn ? '모멘트 최대' : '' };
+                      // 휨압축 부재: 축력 최대 조합을 따로 검토 (모멘트 최대 조합과 다를 때)
+                      const nx = asColumn && o.Nmax && o.Nmax.face === AB && o.Nmax.comb !== o.comb[AB]
+                          ? { Mu: Math.abs(o.Nmax.M), N: o.Nmax.N, comb: o.Nmax.comb, model: m, govBy: '축력 최대' } : null;
+                      return nx ? [nx, c0] : [c0];
+                  })
                   : [{ Mu: Math.abs(gov.M[AB] || 0), N: gov.N[AB] || 0, comb: gov.comb[AB], model: gov.model[AB] }];
               let first = true;
               for (const cand of cands) {
@@ -576,7 +588,7 @@ export function memberResults(rep, x) {
                 out.push({
                     gid: grp.id, member: grp.label, isSlab: grp.isSlab, pos: `${col.label}${grp.isSlab ? ` (${col.span + 1}경간)` : ''}`,
                     face: grp.faces[AB === 'A' ? 0 : 1], h: hf, hBase: hb, hEff, dBase: hb - st.cover, d: dd, As, bars, assumed, cover: st.cover,
-                    Mu, Pu, Ms, Ms5: lsd ? Math.abs((col.Ms5 || {})[AB] || 0) : 0, comb: cand.comb, model: cand.model, fl, pm, phiMn, okM, AsReq, rhoReq, okRhoMin, okRhoMax, cr, crIn,
+                    govBy: cand.govBy || '', Mu, Pu, Ms, Ms5: lsd ? Math.abs((col.Ms5 || {})[AB] || 0) : 0, comb: cand.comb, model: cand.model, fl, pm, phiMn, okM, AsReq, rhoReq, okRhoMin, okRhoMax, cr, crIn,
                     sf: Mu > 0 ? (pm && lsd && Pu > 0 ? Math.min(pm.sf, phiMn / Mu) : phiMn / Mu) : Infinity,
                     state: lsd ? lsdState(cand.model) : null,
                     col, colKey: `${grp.id}|${col.label}|${col.span}`, sR, fk, mem,
@@ -717,7 +729,7 @@ function chMembersLsd(rep, doc, x, res) {
     for (const r of res) {
         if (r.member !== cur) { doc.h2(`${r.member}`); cur = r.member; }
         const fl = r.fl, ph = fl.phiMat;
-        doc.h3(`${r.pos} — ${r.face} 인장, ${r.state}한계상태 (${r.comb || '-'})`);
+        doc.h3(`${r.pos} — ${r.face} 인장, ${r.state}한계상태 (${r.comb || '-'}${r.govBy ? ` ${r.govBy}` : ''})`);
         doc.eq(`단면 : b = 1000 mm, h = ${r.hEff > 0.5 ? `${f0(r.hBase)} + 헌치유효 ${f1(r.hEff)} = ` : ''}${f1(r.h)} mm, d = ${f1(r.d)} mm, φc = ${f2(ph.c)}, φs = ${f2(ph.s)}`);
         doc.eq(`사용철근 : ${r.bars}  →  As = ${f2(r.As)} mm²,  Mu = ${f3(r.Mu)} kN·m${r.Pu ? `, Pu = ${f3(r.Pu)} kN` : ''}`);
         doc.eq(`As,req = ${isFinite(r.AsReq) ? f1(r.AsReq) : '단면부족'} mm²,  As,min = ${f1(fl.rhoMin * 1000 * r.d)} mm² (4/3·As,req = ${isFinite(r.AsReq) ? f1(4 / 3 * r.AsReq) : '-'}),  As,max = ${f1(0.04 * 1000 * r.d)} mm²`);

@@ -102,6 +102,15 @@ export function buildModel(c, bi = 0, opts = {}) {
                 if (opts.shearLambda) springs.push({ node: n, dir: 'y', k: opts.shearLambda * opts.wallKh * (yU - yL), wall: id, shear: true });
             });
         }
+        // 상부슬래브 연직스프링 Kv (응답변위법 전주면 지반스프링 — ACulvert 지진시 모델, 끝 절점은 벽 바깥면까지)
+        if (opts.topSpring && groups.top) {
+            const ns = [...new Set(groups.top.flatMap(m => [members[m].i, members[m].j]))].sort((a, b) => nodes[a].x - nodes[b].x);
+            ns.forEach((n, k) => {
+                const xL = k > 0 ? (nodes[ns[k - 1]].x + nodes[n].x) / 2 : nodes[n].x - ext0;
+                const xR = k < ns.length - 1 ? (nodes[ns[k + 1]].x + nodes[n].x) / 2 : nodes[n].x + extN;
+                springs.push({ node: n, dir: 'y', k: kv * (xR - xL), top: true, trib: xR - xL });
+            });
+        }
         // 상부슬래브 전단스프링 Ksb = λ·Kv (수평) — 지반 연직 Kv 는 기초 kv 를 쓴다
         if (opts.shearLambda && groups.top) {
             const ns = [...new Set(groups.top.flatMap(m => [members[m].i, members[m].j]))].sort((a, b) => nodes[a].x - nodes[b].x);
