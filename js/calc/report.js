@@ -119,7 +119,7 @@ function chDesign(rep, doc) {
             ['적용기준', '도로교 설계기준(한계상태설계법) KDS 24 10 11, 콘크리트교 설계기준 KDS 24 14 21, 도로암거 KDS 44 90 00, 하중조합 KDS 24 12 11'],
             ['구조해석', `2D Frame 해석 (내장 해석기, 지반스프링 ${d.opt.soil2dStatic})`],
         ]);
-        doc.note('※ 본체 단면검토(휨·휨압축·전단·사용성)는 KDS 24 14 21 한계상태 식으로 검토합니다. 날개벽·접속슬래브·기둥·종방향 거더와 절점부·수축온도철근은 아직 강도설계법 식입니다 (개발계획서 L-8, L-9, L-12).');
+        doc.note('※ 본체 단면검토(휨·휨압축·전단·사용성)는 KDS 24 14 21 한계상태 식으로 검토합니다. 절점부(fctk)·수축온도철근(KDS 4.6.15)·직접기초 지지력(SPT, φb)도 한계상태 식입니다. 날개벽·접속슬래브·기둥·종방향 거더와 STM 우각부는 아직 강도설계법 식입니다 (개발계획서 L-8, L-12).');
         const m = e.lsd;
         doc.h2('사용재료 (KDS 24 14 21)');
         doc.table([['구분', '기호', '값', '단위']], [
@@ -1010,8 +1010,10 @@ function chFound(rep, doc, x) {
             const q = maxSoilReaction(df.r);
             doc.eq(`해석 결과 최대 지반반력 (사용하중 ${q.name || '-'}) qmax = ${f3(q.q)} kN/m²`);
             if (bear) {
-                const ok = bear.qa >= q.q;
-                doc.blocks.push({ t: 'eqk', text: `☞ qa = ${f3(bear.qa)} kN/m² ${ok ? '≥' : '<'} qmax = ${f3(q.q)} kN/m² : ${ok ? 'O.K' : 'N.G'}` });
+                // 한계상태: 사용한계상태 Qa (φb = 1.0) 와 해석 지반반력(사용) 비교
+                const qa = bear.lsd ? bear.qaSvc : bear.qa;
+                const ok = qa >= q.q;
+                doc.blocks.push({ t: 'eqk', text: `☞ qa${bear.lsd ? ' (사용한계상태)' : ''} = ${f3(qa)} kN/m² ${ok ? '≥' : '<'} qmax = ${f3(q.q)} kN/m² : ${ok ? 'O.K' : 'N.G'}` });
             }
         }
         if (bear) doc.eq(`등분포 가정 지반반력 Qmax = ${f3(bear.qmax)} kN/m² (7장 참조)`);
@@ -1121,7 +1123,8 @@ function chHorz(rep, doc, x) {
     const fy = +rep.d.env.fy;
     const o = rep.d.opt || {};
     doc.h2('수축·온도 철근 (배력철근) 검토');
-    doc.eq(`① 단면적비 : 슬래브 ρ = ${f4(shrinkageRatio(fy))} (fy = ${fy} MPa, 1800 mm²/m 이하 [콘.설 5.7.2]), 벽체 ρ = 0.0020 ~ 0.0025 (0.0015hs 이상) — 필요량 = ρ × 1000 × h (양면 합)`);
+    if (isLsd(rep.d)) doc.eq('① 건조수축 및 온도철근 [KDS 24 14 21 4.6.15] : 상부슬래브 As ≥ 0.75Ag/fy, 하부슬래브·벽체 300 mm 이하 간격으로 ΣAb ≥ 0.0015Ag (양면 합)');
+    else doc.eq(`① 단면적비 : 슬래브 ρ = ${f4(shrinkageRatio(fy))} (fy = ${fy} MPa, 1800 mm²/m 이하 [콘.설 5.7.2]), 벽체 ρ = 0.0020 ~ 0.0025 (0.0015hs 이상) — 필요량 = ρ × 1000 × h (양면 합)`);
     doc.eq(`② 해당 면 : 주철근(${o.distBase === '필요철근' ? '필요철근량' : '사용철근량'})의 20%, 도.설 4.7.5.7(2) 배력철근비 (선택시, 슬래브 정모멘트부), 300 mm²/m 이상 (설계조건 ▸ 철근비검토 선택 항목)`);
     doc.eq(`위험단면 위치 : ${o.horzCrit || '연단'}`);
     doc.table([['부재', '위치', '① 필요 (mm²)', '사용 (mm²)', '판정', '② 필요 (mm²)', '사용 (mm²)', '판정', '② 기준']],
@@ -1216,7 +1219,8 @@ function chSummary(rep, doc, x) {
 // ── 절점부 검토 ─────────────────────────────────────────────────────
 
 /** 허용 인장응력 (설계선택사항 ft) */
-function jointFt(opt, fck) {
+function jointFt(opt, fck, lsd = null) {
+    if (lsd) return { k: 0, ft: lsd.fctk, label: 'fctk' };   // 한계상태: 콘크리트 인장강도 특성값 (ACulvert)
     const k = { '0.08√fck': 0.08, '0.13√fck': 0.13, '0.17√fck': 0.17 }[opt.ft] || 0.08;
     return { k, ft: k * Math.sqrt(fck), label: opt.ft || '0.08√fck' };
 }
@@ -1226,7 +1230,7 @@ function chJoint(rep, doc, x) {
     if (!res.length) { doc.note('단면력 없음: ' + (x.dfError || '')); return; }
     const g = x.g, e = rep.d.env, fck = +e.fck, fy = +e.fy;
     const fsa = Math.min(0.5 * fy, 180);
-    const ft = jointFt(rep.d.opt, fck);
+    const ft = jointFt(rep.d.opt, fck, isLsd(rep.d) ? e.lsd : null);
     let hr = null;
     try { hr = getHaunchRebar(rep.c, x.bi, g); } catch { hr = null; }
     const corners = g.kind === 'U' ? ['BL', 'BR'] : ['TL', 'TR', 'BL', 'BR'];

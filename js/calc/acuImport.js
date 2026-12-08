@@ -372,6 +372,12 @@ export function acuToProject(r, name = 'ACulvert 가져오기') {
         ch.rows.forEach((row, i) => {
             const a = r.checks[Math.min(i, r.checks.length - 1)];
             Object.assign(row, { cover: a.cover, gwOn: a.gwOn, gwl: a.gwl, coverB: a.coverB, gwOnB: a.gwOn, gwlB: a.gwl });
+            // 암거 내부 하중 (기초 지지력): ACulvert 는 내부 포장 t × γ아스팔트, 내부 수압 없음
+            if (row.inner) {
+                const t = row.inner.live && +row.inner.live.t > 0 ? +row.inner.live.t : 80;
+                row.inner.dead = { on: true, q: +(t / 1000 * (env.gAsphalt || 22.5)).toFixed(3) };
+                row.inner.water = { ...(row.inner.water || {}), on: false };
+            }
         });
         ch.manualCalc = true; ch.manualBuoy = true;
         c.checks = ch;

@@ -6,7 +6,7 @@
 //  · 측면마찰력 (지하수위 위/아래 분리), 부상방지턱(저판 날개) 위 흙 하중 포함
 //  · 기초 지지력: Hansen 식 허용지지력 vs 최대 지반반력 (구체자중 + 상부하중 + 포장 + 활하중 + 내부하중)
 
-import { getDesign, K0 } from './design.js';
+import { getDesign, K0, isLsd } from './design.js';
 import { checkCondition, getChecks, paveLoad } from './loadHelpers.js';
 import { concreteArea } from './sectionGeom.js';
 import { liveSurcharge, movingInfo } from './loads.js';
@@ -16,6 +16,7 @@ import { foundRowOfBlock } from './foundType.js';
 import { ultimateBearing } from './bearing.js';
 
 const f3 = (v) => (Math.round(v * 1000) / 1000).toFixed(3);
+const f0 = (v) => Math.round(v).toString();
 const RAD = Math.PI / 180;
 
 /** 측면 수평응력 적분 (z0 ~ z1 깊이, 지하수위 zw 위/아래 분리) — 유효응력 기준 */
@@ -180,24 +181,30 @@ export function bearingCheck(p, c, k = 0) {
     add('');
     const items = [];
     const Wc = concreteArea(g) / 1e6 * env.gRC;
-    items.push(['구체 자중', Wc / B]);
+    items.push(['구체 자중', Wc / B, 'DC']);
     const pv = cond.pave, tm = cond.mortar;
     const hs = Math.max(0, cond.cover - pv.t - tm);
     if (g.kind !== 'U') {
-        items.push(['상부연직하중', (cu.gFill * hs + tm * env.gMortar) * W / B]);
-        if (pv.q > 0) items.push([pv.label || '포장', pv.q * W / B]);
+        if (isLsd(d)) {
+            // 한계상태: 포장·방수(DW) 와 흙(EV) 을 나눈다 (ACulvert, 할증 α 없음)
+            if (pv.q > 0 || tm > 0) items.push([`${pv.label || '포장'}·방수`, (pv.q + tm * env.gMortar) * W / B, 'DW']);
+            items.push(['상재하중 (흙)', cu.gFill * hs * W / B, 'EV']);
+        } else {
+            items.push(['상부연직하중', (cu.gFill * hs + tm * env.gMortar) * W / B, 'EV']);
+            if (pv.q > 0) items.push([pv.label || '포장', pv.q * W / B, 'DW']);
+        }
         if (isMoving(d)) {
             // 이동하중: DB (후축 2개) 와 DL (등분포 + Ps) 중 큰 값 (ACulvert 기초 지지력 검토)
             const Lf = (g.W - ((g.WL || 0) + (g.WR || 0)) / 2) / 1000;
             const mv = movingLive(d, movingInfo(c, g, Lf, (g.WL || 0) / 2000, (g.WR || 0) / 2000));
             for (const s of mv.bearing.lines) add(`  ${s}`);
-            items.push(['도로 노면 활하중 (이동하중)', mv.bearing.q * W / B]);
-        } else items.push(['도로 노면 활하중', liveSurcharge(d, cond.cover).q * W / B]);
+            items.push(['도로 노면 활하중 (이동하중)', mv.bearing.q * W / B, 'LL']);
+        } else items.push(['도로 노면 활하중', liveSurcharge(d, cond.cover).q * W / B, 'LL']);
     }
-    if (g.kind === 'U' && g.sec && g.sec.cover && g.sec.cover.use && +g.sec.cover.load > 0) items.push(['덮개 하중 (양 측벽)', 2 * +g.sec.cover.load / B]);
+    if (g.kind === 'U' && g.sec && g.sec.cover && g.sec.cover.use && +g.sec.cover.load > 0) items.push(['덮개 하중 (양 측벽)', 2 * +g.sec.cover.load / B, 'DC']);
     const inn = (cond.row && cond.row.inner) || {};
     const inner = g.cells.reduce((s, cc) => s + cc.B / 1000, 0);
-    if (inn.dead && inn.dead.on) items.push(['암거 내부 고정하중', (+inn.dead.q || 0) * inner / B]);
+    if (inn.dead && inn.dead.on) items.push(['암거 내부 고정하중', (+inn.dead.q || 0) * (isLsd(d) ? 1 : inner / B), 'DW']);
     if (inn.live && inn.live.on) {
         const lv = inn.live;
         const t = (+lv.t || 0) / 1000, LT = g.LT / 1000;
@@ -207,12 +214,13 @@ export function bearingCheck(p, c, k = 0) {
             q = (+lv.Pr || 0) / (bw * aw);
         } else {
             const bw = (+lv.b || 0) / 1000 + 2 * (t + LT), aw = (+lv.a || 0) / 1000 + 2 * (t + LT);
-            q = (+lv.P || 0) * 1.3 / (bw * aw);
+            q = (+lv.P || 0) * (isLsd(d) ? 1 : 1.3) / (bw * aw);   // 한계상태: 충격 없음 (ACulvert)
         }
-        items.push(['암거 내부 활하중', q]);
+        items.push(['암거 내부 활하중', q, 'LL']);
     }
-    if (inn.water && inn.water.on) items.push(['암거 내부 수압', env.gWater * (+inn.water.h || 0) * inner / B]);
-    for (const [n, v] of items) add(`* ${n} = ${f3(v)} kN/m²`);
+    if (inn.water && inn.water.on) items.push(['암거 내부 수압', env.gWater * (+inn.water.h || 0) * inner / B, 'WA']);
+    for (const [n, v, cat] of items) add(`* ${n}${isLsd(d) ? ` (${cat})` : ''} = ${f3(v)} kN/m²`);
+    if (isLsd(d)) return bearingLsd(d, cond, B, items, lines);
     const qmax = items.reduce((s, x) => s + x[1], 0);
     // 기초지반 (기초 하면 위치의 지층)
     const bo = (cond.row && cond.row.boring) || { layers: [] };
@@ -277,6 +285,41 @@ export function bearingCheck(p, c, k = 0) {
     const ok = qa >= qmax;
     add(`Qa = ${qaTxt}${f3(qa)} kN/m² ${ok ? '>' : '<'} Qmax = ${f3(qmax)} kN/m²   ======> ${ok ? 'O.K !' : 'N.G !'}`);
     return { qa, qmax, ok, lines, Nc };
+}
+
+/**
+ * 한계상태설계법 직접기초 지지력 (ACulvert '기초 지지력 검토', KDS 24 14 51 3.2.3.1 ② 식 3.2-35):
+ *   Qmax: 극한 1.25DC + 1.5DW + 1.8LL + 1.3EV (+1.25WA), 극단 DC + DW + EV (+WA), 사용 전부 1.0
+ *   qu = 3.2×10⁻⁵·N·B·(CW1 + CW2·Df/B)·Ri (N/mm², B·Df mm), Qa = φb·qu (φb 극한 0.45, 극단·사용 1.0)
+ *   N·Df·CW1·CW2·Ri 는 설계선택(opt.lsdBearing), 기본값은 ACulvert 수로암거 4개소 값 (N 10, Df 1000, 0.5, 0.5, 1.0)
+ */
+function bearingLsd(d, cond, B, items, lines) {
+    const o = { N: 10, Df: 1000, cw1: 0.5, cw2: 0.5, Ri: 1, phiU: 0.45, phiE: 1, phiS: 1, ...((d.opt && d.opt.lsdBearing) || {}) };
+    const sum = (cat) => items.filter(x => x[2] === cat).reduce((a, x) => a + x[1], 0);
+    const C = { DC: sum('DC'), DW: sum('DW'), EV: sum('EV'), LL: sum('LL'), WA: sum('WA') };
+    const add = (t = '') => lines.push(t);
+    const Bmm = B * 1000;
+    const qu = 3.2e-5 * o.N * Bmm * (o.cw1 + o.cw2 * o.Df / Bmm) * o.Ri * 1000;   // kN/m²
+    const term = (f, k) => (C[k] > 0 ? `${f.toFixed(2)} × ${f3(C[k])}` : null);
+    const states = [
+        ['극한한계상태', { DC: 1.25, DW: 1.5, LL: 1.8, EV: 1.3, WA: 1.25 }, o.phiU],
+        ['극단상황한계상태', { DC: 1, DW: 1, LL: 0, EV: 1, WA: 1 }, o.phiE],
+        ['사용한계상태', { DC: 1, DW: 1, LL: 1, EV: 1, WA: 1 }, o.phiS],
+    ].map(([name, fac, phi]) => {
+        const q = Object.keys(fac).reduce((a, k) => a + fac[k] * C[k], 0);
+        const qa = phi * qu;
+        return { name, q, qa, phi, ok: qa >= q, txt: Object.keys(fac).filter(k => fac[k] > 0).map(k => term(fac[k], k)).filter(Boolean).join(' + ') };
+    });
+    add('='.repeat(64));
+    add('1) 최대 지반 반력');
+    for (const s of states) add(`  ${s.name} : Qmax = ${s.txt} = ${f3(s.q)} kN/m²`);
+    add('2) 지반의 연직지지력 : 표준관입시험(SPT) [KDS 24 14 51 3.2.3.1 ② 식 3.2-35]');
+    add(`  qu = 3.2×10⁻⁵ × N × B × (CW1 + CW2 × Df / B) × Ri = 3.2×10⁻⁵ × ${o.N} × ${f0(Bmm)} × (${o.cw1.toFixed(2)} + ${o.cw2.toFixed(2)} × ${f0(o.Df)} / ${f0(Bmm)}) × ${o.Ri.toFixed(2)} = ${f3(qu / 1000)} N/mm² = ${f3(qu)} kN/m²`);
+    add('  N : 기초저면~1.5B 깊이 보정 SPT 평균, B : 기초 폭, CW1·CW2 : 지하수 영향 보정계수, Df : 근입 깊이, Ri : 하중경사 보정계수');
+    add(`3) 허용연직지지력 Qa = Φb × qu (Φb : 극한 ${o.phiU.toFixed(2)}, 극단 ${o.phiE.toFixed(2)}, 사용 ${o.phiS.toFixed(2)})`);
+    for (const s of states) add(`  ${s.name} : Qa = ${f3(qu)} × ${s.phi.toFixed(2)} = ${f3(s.qa)} kN/m² ${s.ok ? '≥' : '<'} Qmax = ${f3(s.q)} kN/m²   ======> ${s.ok ? 'O.K' : 'N.G'}`);
+    const u = states[0];
+    return { qa: u.qa, qmax: u.q, ok: states.every(s => s.ok), lines, states, qaSvc: states[2].qa, qu, lsd: true };
 }
 
 /** 모든 검토단면 */

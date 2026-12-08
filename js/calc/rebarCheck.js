@@ -100,12 +100,17 @@ export function horzCheck(p, c, bi, horzAt, opts = {}) {
         const b1 = [];
         let req1 = 0;
         const areaOn = kind === 'wall' ? R.wallArea !== false : R.slabArea !== false;
-        if (areaOn) {
+        const lsdM = d.env.method === '한계상태설계법';
+        if (areaOn && lsdM) {
+            // KDS 24 14 21 4.6.15 (ACulvert): 상부슬래브 As ≥ 0.75Ag/fy, 하부슬래브·벽체 ΣAb ≥ 0.0015Ag (s ≤ 300)
+            if (pos0.member === 'top' || pos0.member === 'middle') { req1 = 0.75 * 1000 * h / fy; b1.push('0.75Ag/fy'); }
+            else { req1 = 0.0015 * 1000 * h; b1.push('0.0015Ag'); }
+        } else if (areaOn) {
             let a = shrinkRatio(fy, kind, opts.dia) * 1000 * h;
             if (kind === 'slab' && a > 1800) { a = 1800; b1.push('단면적비 (≤1800)'); } else b1.push('단면적비');
             req1 = a;
         }
-        if (kind === 'wall' && R.wall0015 !== false) {
+        if (kind === 'wall' && R.wall0015 !== false && !lsdM) {
             const a = 0.0015 * 1000 * h;
             if (a > req1) { req1 = a; b1.push('0.0015hs'); }
         }

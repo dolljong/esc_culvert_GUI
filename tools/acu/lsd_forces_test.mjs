@@ -39,5 +39,12 @@ for (const [mem, pos, face, st, gb, Mu, Pu, tol] of cases) {
     console.log(ok ? 'ok  ' : 'FAIL', mem, pos, face, st, gb, r ? `Mu ${r.Mu.toFixed(2)} Pu ${r.Pu.toFixed(1)}` : '없음', `(계산서 ${Mu}${Pu ? ' / ' + Pu : ''})`);
     if (!ok) fail++;
 }
-console.log(`${cases.length}건 중 실패 ${fail}`);
+// 기초 지지력 (L-9): 극한·극단·사용 Qmax 407.152 / 253.210 / 296.295, Qa 288 / 640 / 640
+const { bearingCheck } = await import(R('calc/buoyancy.js'));
+const bc = bearingCheck(store.project, store.project.culverts[0], 0);
+const want = [[407.152, 288], [253.21, 640], [296.295, 640]];
+const okB = bc.states && want.every(([q, qa], i) => Math.abs(bc.states[i].q - q) < 0.01 && Math.abs(bc.states[i].qa - qa) < 0.01);
+console.log(okB ? 'ok  ' : 'FAIL', '기초 지지력', bc.states ? bc.states.map(x => `${x.q.toFixed(3)}/${x.qa.toFixed(0)}`).join(', ') : '-');
+if (!okB) fail++;
+console.log(`${cases.length + 1}건 중 실패 ${fail}`);
 process.exit(fail ? 1 : 0);
