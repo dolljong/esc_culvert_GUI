@@ -186,6 +186,8 @@ async function loadAcu(buf, name) {
         `· 길이 ${r.length ? (r.length / 1000).toFixed(3) + ' m' : '(기본값)'}, 교차각 ${r.angS}° / ${r.angE}°`,
         ...(r.blocks && r.blocks.length ? [`· 블록 ${r.blocks.length}개: ${r.blocks.map(b => (b.len / 1000).toFixed(3)).join(' + ')} m${r.startSta != null ? `, 시점 Station ${(r.startSta / 1000).toFixed(3)} m` : ''}`] : []),
         `· 설계법: ${r.method || '강도설계법'}`,
+        ...(r.checks && r.checks.length ? [`· 토피: 구조계산 ${(r.checks[0].cover / 1000).toFixed(3)} m, 부력검토 ${(r.checks[0].coverB / 1000).toFixed(3)} m, 지하수위 ${r.checks[0].gwOn ? `GL ${(r.checks[0].gwl / 1000).toFixed(3)} m` : '고려 안함'}`] : []),
+        ...(r.soil ? [`· 흙: γ ${r.soil.g} / γsub ${r.soil.gSub} kN/m³, φ ${r.soil.phi}°${r.site ? `, 지반종류 ${r.site}` : ''}`] : []),
         `· 헌치: ${r.haunch ? `좌상 ${r.haunch.UL.join('x')}, 우상 ${r.haunch.UR.join('x')} mm` : '없음'}`,
         `· 재료: fck ${r.fck ?? '-'} MPa, fy ${r.fy ?? '-'} MPa (접속슬래브 ${r.fckA ?? '-'} / ${r.fyA ?? '-'} MPa)`,
         '',

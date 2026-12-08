@@ -14,20 +14,32 @@
 //   1련: +0xC3C / +0xC4C 좌상 헌치 폭·높이, +0xC9C / +0xCAC 우상 헌치 (1072; 3344 는 +0x18) — 하부 헌치는 없던 샘플만 확인
 //   재료: 스트림의 첫 Es(2,000,000 kgf/cm²) 뒤 +0x58 fck, +0x60 fy, +0x68 접속슬래브 fck, +0x70 fy (1072, kgf/cm² → MPa = /10)
 //         3344: +0x70 fck, +0x78 fy (계산서 35 / 400 MPa 와 일치). 접속슬래브 재료 위치는 모름 (계산서는 본체와 같은 값)
-//   설계법: 3344 스트림에 '극한한계상태Ⅰ' 하중계수표가 있으면 한계상태설계법 (앱은 강도설계법만 → 경고)
-// 그 밖의 입력(하중, 지반, 토피, 배근, 날개벽, 접속슬래브 형상 등)은 아직 위치를 모른다 → 기본값을 쓰고 경고로 알린다.
+//   단위중량표: 첫 Es 뒤 +0x804 (1072) / +0x81C (3344), kgf/m³ 14개
+//     [0] 강재 [3] 철근콘크리트 [4] 도상 [5] 몰탈 [8] 아스팔트 [9] 무근콘크리트 [10] 물 (÷100 → kN/m³; 계산서 24.5·21·22.6·9.8 과 일치)
+//   흙: double −101344.262… 뒤 +0x19 습윤 γ, +0x21 수중 γ (tf/m³, ×10 → kN/m³), +0x29 내부마찰각 φ (°)
+//       (수로암거 4개소 1.9/1.0/25°, 1072 샘플 30° — 각 계산서와 일치). 그 뒤 CString 'S2'·'Sd' 가 지반종류
+//   검토단면: CString '단면 A-A' 뒤 [double 위치, 구조계산 토피 mm ×2, int, 부력검토 토피 mm ×2, int 지하수 유무, double 지하수위 (GL 기준 mm)]
+//       (1072 부체#3 류는 구조계산 1520 / 부력 815 처럼 다르다. 부력검토 지하수위 위치는 모름 → 구조계산 값을 같이 쓴다)
+//       (토피 1.5/3.0/10.6/13.5 m, STA577 지하수 GL −1.0 m, 1072 샘플 0.633 m — 계산서와 일치)
+//   설계법: 3344 스트림에 '극한한계상태Ⅰ' 하중계수표가 있으면 한계상태설계법
+// 그 밖의 입력(포장 두께, 지진, 배근, 날개벽, 접속슬래브 형상 등)은 아직 위치를 모른다 → 기본값을 쓰고 경고로 알린다.
 
 import { createProject, defaultCulvert, defaultBoxSection, defaultHaunch } from '../core/model.js';
-import { DEFAULT_DESIGN } from './design.js';
+import { DEFAULT_DESIGN, SITE_CLASSES } from './design.js';
+import { defaultChecks } from './loadHelpers.js';
 import { defaultWingPos, WING_KEYS } from './wingGeom.js';
 
 const MAGIC = 'HangilIT ACulvert';
 
 /** 파일 버전별 위치 (단면 블록 p, 첫 Es 기준) */
 const LAYOUT = {
-    1072: { haunch: [0xc3c, 0xc4c, 0xc9c, 0xcac], mat: { fck: 0x58, fy: 0x60, fckA: 0x68, fyA: 0x70 } },
-    3344: { haunch: [0xc54, 0xc64, 0xcb4, 0xcc4], mat: { fck: 0x70, fy: 0x78 } },
+    1072: { haunch: [0xc3c, 0xc4c, 0xc9c, 0xcac], mat: { fck: 0x58, fy: 0x60, fckA: 0x68, fyA: 0x70 }, unitW: 0x804 },
+    3344: { haunch: [0xc54, 0xc64, 0xcb4, 0xcc4], mat: { fck: 0x70, fy: 0x78 }, unitW: 0x81c },
 };
+/** 흙 정수 앞의 고정 double (두 버전 모두 같은 값) */
+const SOIL_ANCHOR = -101344.26201370363;
+/** 단위중량표 순서 → design.env 키 */
+const UNIT_W = [[0, 'gSteel'], [3, 'gRC'], [4, 'gBallast'], [5, 'gMortar'], [8, 'gAsphalt'], [9, 'gPlain'], [10, 'gWater']];
 /** 머리말 'Version N' → 위치표 (모르는 버전은 가까운 쪽) */
 function layoutOf(version) {
     return version != null && version >= 2000 ? LAYOUT[3344] : LAYOUT[1072];
@@ -209,9 +221,41 @@ export function parseAcuStream(d, version = null) {
         out.fckA = out.fck; out.fyA = out.fy;
         warnings.push('이 버전의 접속슬래브 재료 위치는 확인하지 못해 본체 fck·fy 를 그대로 썼습니다.');
     }
+    // 단위중량 (kgf/m³ → kN/m³)
+    if (es >= 0 && lay.unitW) {
+        const w = UNIT_W.map(([i]) => f64(es + lay.unitW + 8 * i));
+        if (w.every(x => isFinite(x) && x >= 500 && x <= 9000)) out.unitW = Object.fromEntries(UNIT_W.map(([, k], j) => [k, +(w[j] / 100).toFixed(2)]));
+        else warnings.push('재료 단위중량을 읽지 못해 기본값을 썼습니다.');
+    }
+    // 흙 (tf/m³ → kN/m³, φ °) 과 지반종류
+    const sa = findDouble(d, dv, SOIL_ANCHOR);
+    if (sa >= 0) {
+        const g = f64(sa + 0x19), gs = f64(sa + 0x21), phi = f64(sa + 0x29);
+        if (g > 1 && g < 2.6 && gs > 0.3 && gs < 1.6 && phi >= 10 && phi <= 50) out.soil = { g: +(g * 10).toFixed(2), gSub: +(gs * 10).toFixed(2), phi };
+        for (let q = sa; q < Math.min(d.length - 3, sa + 0x800); q++) {
+            if (d[q] === 2 && d[q + 1] === 0x53 && /[1-6a-f]/.test(String.fromCharCode(d[q + 2]))) { out.site = 'S' + String.fromCharCode(d[q + 2]); break; }
+        }
+    }
+    if (!out.soil) warnings.push('흙 단위중량·내부마찰각을 읽지 못해 기본값을 썼습니다.');
+    // 검토단면 (토피·지하수위): CString '단면…' + [위치, 토피 ×2, int, 토피 ×2, int 지하수, 지하수위]
+    out.checks = [];
+    for (let q = 0; q + 80 < d.length; q++) {
+        const L = d[q];
+        if (L < 4 || L > 30 || d[q + 1] !== 0xb4 || d[q + 2] !== 0xdc || d[q + 3] !== 0xb8 || d[q + 4] !== 0xe9) continue;
+        const o = q + 1 + L;
+        const c1 = f64(o + 8), c2 = f64(o + 16), c3 = f64(o + 28), c4 = f64(o + 36);
+        const ok = (x) => isFinite(x) && x >= 0 && x <= 100000;
+        if (!(ok(c1) && ok(c3) && c1 === c2 && c3 === c4)) continue;
+        const gwOn = dv.getInt32(o + 44, true) === 1;
+        const gwl = f64(o + 48);
+        let nm = '';
+        try { nm = new TextDecoder('euc-kr').decode(d.subarray(q + 1, q + 1 + L)); } catch { nm = ''; }
+        out.checks.push({ name: nm, cover: c1, coverB: c3, gwOn, gwl: isFinite(gwl) && Math.abs(gwl) < 1e6 ? gwl : -1000 });
+    }
+    if (!out.checks.length) warnings.push('검토단면의 토피·지하수위를 읽지 못해 지반선에서 자동 계산합니다.');
     // 설계법
     out.method = hasCString(d, LSD_TAG) ? '한계상태설계법' : '강도설계법';
-    if (out.method === '한계상태설계법') warnings.push('원본은 한계상태설계법(KDS 24) 프로젝트입니다. 설계법을 한계상태설계법으로 두었습니다 (하중조합·재료). 단면검토의 한계상태 식은 개발 중이라 결과가 ACulvert 계산서와 다를 수 있습니다.');
+    if (out.method === '한계상태설계법') warnings.push('원본은 한계상태설계법(KDS 24) 프로젝트라 설계법을 한계상태설계법으로 두었습니다. 지진(KDS 17 10 00)·노출등급·STM 우각부 검토는 아직 ACulvert 와 다릅니다.');
     return out;
 }
 
@@ -257,6 +301,27 @@ export function acuToProject(r, name = 'ACulvert 가져오기') {
     if (r.fckA) env.fckApproach = r.fckA;
     if (r.fyA) env.fyApproach = r.fyA;
     if (r.method === '한계상태설계법') env.method = '한계상태설계법';
+    if (r.unitW) Object.assign(env, r.unitW);
+    const cu = p.design.culvert;
+    if (r.soil) {
+        Object.assign(cu, { gFill: r.soil.g, gFillSub: r.soil.gSub, gBack: r.soil.g, gBackSub: r.soil.gSub, phiBack: r.soil.phi });
+    }
+    if (r.site) {
+        if (SITE_CLASSES.some(x => x.code === r.site)) cu.site = r.site;
+        else r.warnings.push(`지반종류 ${r.site} (KDS 17 10 00) 는 앱의 지반분류(Sa~Se)에 없어 기본값을 썼습니다.`);
+    }
+    // ACulvert 는 연직토압 할증을 토피로 자동 계산한다
+    p.design.live.vAuto = true;
+    // 검토단면 토피·지하수위 (수동 입력으로 고정)
+    if (r.checks && r.checks.length) {
+        const ch = defaultChecks(p, c);
+        ch.rows.forEach((row, i) => {
+            const a = r.checks[Math.min(i, r.checks.length - 1)];
+            Object.assign(row, { cover: a.cover, gwOn: a.gwOn, gwl: a.gwl, coverB: a.coverB, gwOnB: a.gwOn, gwlB: a.gwl });
+        });
+        ch.manualCalc = true; ch.manualBuoy = true;
+        c.checks = ch;
+    }
     p.acuImport = { warnings: r.warnings.slice(), at: new Date().toISOString() };
     return p;
 }
