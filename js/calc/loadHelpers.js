@@ -10,7 +10,7 @@
 //       cover (mm, 지표~구조물 상단), gwOn, gwl (mm, 지표 기준 +위/−아래),
 //       coverB, gwOnB, gwlB (부력검토용), mortar (mm, 방수몰탈),
 //       boring: { topEl, hatch, split2, vsIn, layers: [{ soil, name, dH(m, 누적), N, gamma, mu, vs, part }] },
-//       pave: { type:'아스팔트 포장'|'콘크리트 포장', t (mm), detail, buoy, layers: [{ name, on, t, gamma }] },
+//       pave: { type:'아스팔트 포장'|'콘크리트 포장'|'도상(자갈)' (철도, env.gBallast), t (mm), detail, buoy, layers: [{ name, on, t, gamma }] },
 //       inner: { dead:{on,q}, live:{on, kind:'도로하중'|'철도하중', b,t,a,P, B,B1,D,H,Pr}, water:{on,h} },
 //     }]
 //   }
@@ -101,6 +101,9 @@ export function defaultBoring(p, c, sta) {
     return { topEl: +top.toFixed(3), hatch: false, split2: false, vsIn: false, layers };
 }
 
+export const PAVE_BALLAST = '도상(자갈)';
+export const PAVE_TYPES = ['아스팔트 포장', '콘크리트 포장', PAVE_BALLAST];
+
 export function defaultPave() {
     return { type: '아스팔트 포장', t: 500, detail: false, buoy: false, layers: PAVE_LAYERS.map(l => ({ ...l })) };
 }
@@ -152,7 +155,8 @@ export function paveLoad(d, pave) {
         const lines = on.map(l => `${l.name} ${(+l.t / 1000).toFixed(3)} × ${(+l.gamma).toFixed(1)} = ${((+l.t / 1000) * l.gamma).toFixed(3)}`);
         return { t, q, lines, label: '세부포장' };
     }
-    const g = pave.type === '콘크리트 포장' ? d.env.gPlain : d.env.gAsphalt;
+    // 철도 도상(자갈·쇄석)은 재료특성 '도상' 단위중량 (P4-8)
+    const g = pave.type === '콘크리트 포장' ? d.env.gPlain : pave.type === PAVE_BALLAST ? (+d.env.gBallast || 19) : d.env.gAsphalt;
     const t = (+pave.t || 0) / 1000;
     return { t, q: t * g, gamma: g, lines: [`${pave.type} ${t.toFixed(3)} × ${g.toFixed(1)} = ${(t * g).toFixed(3)}`], label: pave.type };
 }

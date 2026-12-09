@@ -45,4 +45,15 @@ const mk = (pile) => {
     const q0 = Q.quantities(M.normalizeProject(M.exampleProject()), { ci: 0 });
     chk(!/"말뚝"/.test(JSON.stringify(q0.sheet('g-total'))), '직접기초: 말뚝 항목 없음');
 }
+// P4-8: 철도 도상 — 포장 종류 '도상(자갈)' 은 재료특성 도상 단위중량으로 포장하중
+{
+    const LH = await import(R('calc/loadHelpers.js'));
+    const D = await import(R('calc/design.js'));
+    const p = M.normalizeProject(M.exampleProject());
+    const d = D.getDesign(p);
+    d.env.gBallast = 19;
+    const q = LH.paveLoad(d, { type: LH.PAVE_BALLAST, t: 600 });
+    const qa = LH.paveLoad(d, { type: '아스팔트 포장', t: 600 });
+    chk(Math.abs(q.q - 0.6 * 19) < 1e-9 && Math.abs(qa.q - 0.6 * d.env.gAsphalt) < 1e-9, `도상 0.6 m × 19 = ${q.q.toFixed(2)} kN/m² (아스팔트 ${qa.q.toFixed(2)})`);
+}
 console.log(`${n}건 중 실패 ${fail}`);

@@ -13,6 +13,7 @@ import { drawProfile, newPlanDrawing } from '../draw/planDraw.js';
 import {
     defaultChecks, defaultCheckRow, defaultBoring, defaultPave, defaultInner, autoCover, sectionName,
     checkCondition, blockAt, PAVE_LAYERS, groundElAt,
+    PAVE_TYPES,
 } from '../calc/loadHelpers.js';
 import { buoyancyCheck, bearingCheck } from '../calc/buoyancy.js';
 import { getDesign } from '../calc/design.js';
@@ -164,7 +165,7 @@ function renderPave(el, ctx, ch) {
     const pp = `${ctx.cp}.checks.rows.${k}.pave`;
     const pv = ch.rows[k].pave;
     el.appendChild(h('div', { class: 'inline-opts', style: { marginBottom: '3px' } }, [
-        bSelect(`${pp}.type`, ['아스팔트 포장', '콘크리트 포장']),
+        bSelect(`${pp}.type`, PAVE_TYPES),
         bNumber(`${pp}.t`, { label: '두께(mm)', dec: 0, width: 60, disabled: !!pv.detail }),
         bCheck(`${pp}.detail`, ' 세부 포장 적용'),
         h('span', { style: { marginLeft: 'auto' } }, [bCheck(`${pp}.buoy`, ' 부력검토 적용')]),
