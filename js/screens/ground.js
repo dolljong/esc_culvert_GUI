@@ -97,7 +97,7 @@ export default {
     draw(ctx) {
         ensure(ctx);
         const d = newPlanDrawing(ctx.p, ctx.c);
-        drawProfile(d, ctx.p, ctx.c, { refLabels: true });
+        drawProfile(d, ctx.p, ctx.c, { refLabels: true, groundDims: true });
         return d;
     },
     viewKey: (ctx) => `ground|${ctx.ci}`,

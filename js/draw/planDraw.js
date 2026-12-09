@@ -7,7 +7,7 @@ import { Drawing, COLOR, fmtLen } from '../cad/drawing.js';
 import { getHorizontal, offsetPoint, elevationAt } from '../calc/alignment.js';
 import { jointStations, blocks, fmtSta } from '../core/model.js';
 import { sectionGeom } from '../calc/sectionGeom.js';
-import { getGround, layerPoints, LAYER_STYLE, LAYERS } from '../calc/ground.js';
+import { getGround, layerPoints, layerAt, LAYER_STYLE, LAYERS } from '../calc/ground.js';
 
 const K = 1000;
 
@@ -228,6 +228,28 @@ export function drawProfile(d, p, c, opts = {}) {
                 }
             }
         }
+    }
+    // 지반 정보 화면: 토피(암거 상면 ~ 지표)·지하수위 높이(암거 하면 ~ 지하수면) 수직 치수, 지하수면 EL
+    if (opts.groundDims && opts.ground !== false) {
+        const sA = st[0], sB = st[st.length - 1];
+        const at = (s) => {
+            const b = bl.find(q => s >= q.sta0 - 1e-9 && s <= q.sta1 + 1e-9) || bl[0];
+            const g = sectionGeom(c, b.index);
+            const bot = elevationAt(al.vip, s) - g.refY / K;
+            return { bot, top: bot + g.Htot / K };
+        };
+        const sc = sA + (sB - sA) * 0.5, sw = sA + (sB - sA) * 0.7;
+        const soil = layerAt(c, '토사', sc), wat = layerAt(c, '지하수위', sw);
+        if (soil) {
+            const e = at(sc);
+            if (Math.abs(soil.el - e.top) > 1e-6) d.dimV(Y(e.top), Y(soil.el), X(sc), X(sc), `토피 ${fmtLen(Math.abs(soil.el - e.top) * K)}`);
+        }
+        if (wat) {
+            const e = at(sw);
+            if (Math.abs(wat.el - e.bot) > 1e-6) d.dimV(Y(e.bot), Y(wat.el), X(sw), X(sw), `지하수위 ${fmtLen(Math.abs(wat.el - e.bot) * K)}`);
+        }
+        const sl = sA + (sB - sA) * 0.35, wl = layerAt(c, '지하수위', sl);
+        if (wl) d.text(X(sl), Y(wl.el) + th * 0.3, `EL. ${wl.el.toFixed(3)}`, { color: COLOR.GREEN, h: th * 0.8, align: 'left', valign: 'bottom', layer: 'TEXT' });
     }
     // 신축이음: 번호 원, 기준위치 태그, 수직 파선, EL
     const yTag = Math.max(yMax, ...(opts.yTop != null ? [opts.yTop] : [])) + th * 4;
