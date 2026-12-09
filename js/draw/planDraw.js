@@ -215,6 +215,18 @@ export function drawProfile(d, p, c, opts = {}) {
                 d.line(X(pts[i - 1].sta), Y(pts[i - 1].el), X(pts[i].sta), Y(pts[i].el), sty);
             }
             if (pts.length) d.text(X(pts[0].sta) - th * 0.5, Y(pts[0].el), name, { color: COLOR.GREEN, h: th * 0.8, align: 'right', valign: 'middle', layer: 'TEXT' });
+            // 지하수위: 수면 표시 (선 위 역삼각형 + 아래 짧아지는 선 3개) — 첫 사용 구간의 1/4 지점
+            if (name === '지하수위') {
+                const k = pts.findIndex((q, i) => i > 0 && q.use !== false);
+                if (k > 0) {
+                    const t = 0.25;
+                    const wx = X(pts[k - 1].sta) + (X(pts[k].sta) - X(pts[k - 1].sta)) * t;
+                    const wy = Y(pts[k - 1].el) + (Y(pts[k].el) - Y(pts[k - 1].el)) * t;
+                    const r = th * 0.6, ws = { color: sty.color, layer: 'GROUND' };
+                    d.pline([[wx, wy], [wx - r, wy + r * 1.5], [wx + r, wy + r * 1.5]], { ...ws, closed: true });
+                    [1, 0.65, 0.3].forEach((f, i) => d.line(wx - r * f, wy - r * 0.45 * (i + 1), wx + r * f, wy - r * 0.45 * (i + 1), ws));
+                }
+            }
         }
     }
     // 신축이음: 번호 원, 기준위치 태그, 수직 파선, EL
