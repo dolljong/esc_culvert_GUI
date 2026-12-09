@@ -21,6 +21,7 @@ import { drawingToDxf, downloadText } from '../cad/dxfWriter.js';
 import { Drawing } from '../cad/drawing.js';
 
 const QP = 'output.quantity';
+const n0q = (v) => (Number.isFinite(+v) ? +v : 0);
 const TABS = [['일반', 'quantityOut'], ['공통', 'quantityCommon'], ['토공', 'quantityEarth']];
 
 const cache = { key: null, result: null, ms: 0 };
@@ -256,6 +257,10 @@ export function optionsDialog(ctx) {
                 { head: [{ t: '지수판', cs: 2 }], cells: [custom('text', () => G.waterstop, set(v => { G.waterstop = v; }), { align: 'right' }), unit('')] },
                 { head: [{ t: '실런트', cs: 2 }], cells: [custom('text', () => G.sealant, set(v => { G.sealant = v; }), { align: 'right' }), unit('')] },
                 { head: [{ t: '스티로폼', cs: 2 }], cells: [custom('num', () => G.styro, set(v => { G.styro = +v || 0; }), { dec: 0 }), unit('mm')] },
+                { head: [{ t: '신구접합', rs: 4 }, { t: '개소 (기존 암거와 연결)' }], cells: [custom('num', () => G.oldJoint || 0, set(v => { G.oldJoint = Math.max(0, Math.round(+v || 0)); }), { dec: 0, hint: '기존 암거와 연결하는 곳의 수. 시점 블록에 스티로폼·내면 실런트·시트방수·다웰바를 더합니다. 이 값은 암거마다 따로 저장됩니다.' }), unit('개소')] },
+                { head: [{ t: '스티로폼 두께' }], cells: [custom('num', () => G.styroOld ?? 10, set(v => { G.styroOld = +v || 0; }), { dec: 0 }), unit('mm')] },
+                { head: [{ t: '시트방수 규격' }], cells: [custom('text', () => G.sheetWp || 'T=2mm', set(v => { G.sheetWp = v; }), { align: 'right' }), unit('')] },
+                { head: [{ t: '시트방수 폭' }], cells: [custom('num', () => G.sheetWpW ?? 400, set(v => { G.sheetWpW = +v || 0; }), { dec: 0 }), unit('mm')] },
             ];
             const asm = [['body', '본체'], ['approach', '접속슬래브'], ['wall', '옹벽'], ['wing', '날개벽']];
             asm.forEach(([k, t], i) => rows.push({ head: i === 0 ? [{ t: '철근조립', rs: asm.length }, { t }] : [{ t }], cells: [custom('select', () => G.assembly[k], set(v => { G.assembly[k] = v; }), { options: ASSEMBLY }), unit('')] }));
@@ -284,7 +289,12 @@ export function optionsDialog(ctx) {
     const save = (all) => {
         store.transact(() => {
             const targets = all ? p.culverts.map((_, i) => i) : [ci];
-            for (const i of targets) store.set(`${QP}.byCulvert.${i}`, clone(draft));
+            for (const i of targets) {
+                const o = clone(draft);
+                // 신구접합 개소는 암거마다 다르다 — 다른 암거에는 자기 값을 남긴다
+                if (i !== ci) o.general.oldJoint = n0q(getQuantityOptions(p, i).general.oldJoint);
+                store.set(`${QP}.byCulvert.${i}`, o);
+            }
         });
         ctx.setHint(all ? '수량산출 옵션을 모든 암거에 적용했습니다.' : '수량산출 옵션을 저장했습니다.');
     };

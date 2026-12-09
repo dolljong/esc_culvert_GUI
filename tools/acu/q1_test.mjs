@@ -1,4 +1,4 @@
-// Q-1 여러 암거 총괄 집계표 (quantitiesAll): 수로암거 4개소 .acu 를 한 프로젝트로 모아 열·합계·강종표·Excel 확인
+// Q-1 여러 암거 총괄 집계표 (quantitiesAll), Q-2 신구접합: 수로암거 4개소 .acu 를 한 프로젝트로 모아 열·합계·강종표·Excel 확인
 // node tools/acu/q1_test.mjs   (aculvert/ 샘플이 없으면 예제 2개 암거로)
 globalThis.localStorage = globalThis.localStorage || { getItem: () => null, setItem() {}, removeItem() {} };
 import fs from 'fs';
@@ -56,5 +56,22 @@ chk(rb.items.some(it => /할증 \d+%/.test(it.sub)), '직경별 NET / 할증 행
 chk(all.sheets.every(s => s.items.every(it => it.refs.every(r => r == null))), '셀 참조 없음');
 const xml = Q.quantityToExcelXml(all, { sheets: all.sheets.map(s => s.id) });
 chk((xml.match(/<Worksheet /g) || []).length === 3 && !/undefined|NaN/.test(xml), 'Excel 3 시트 (일반·철근·토공)');
+// Q-2 신구접합: 개소 입력 → 시점 블록에 스티로폼(10 mm)·내면 실런트·시트방수·다웰바 (ACulvert 371 2개소, 577 1개소, 767 2개소)
+{
+    const nOld = P.culverts.map((_, i) => [0, 2, 1, 2][i] || 0);
+    const p2 = JSON.parse(JSON.stringify(P));
+    p2.output = { ...(p2.output || {}), quantity: { byCulvert: Object.fromEntries(nOld.map((v, i) => [i, { general: { oldJoint: v } }])) } };
+    store.replace(M.normalizeProject(p2));
+    const a2 = Q.quantitiesAll(store.project);
+    const g2 = a2.sheet('m-general');
+    const row = (grp, spec) => g2.items.find(it => it.group === grp && (!spec || it.spec === spec));
+    const sw = row('시트방수');
+    if (P.culverts.length === 4) chk(sw && [6.4, 4.08, 8.16].every((v, k) => Math.abs(sw.vals[k + 1] - v) < 1e-6) && sw.vals[0] == null, `시트방수 ${sw ? sw.vals.map(v => (v == null ? '-' : v.toFixed(2))).join(' / ') : '없음'} (ACulvert - / 6.40 / 4.08 / 8.16)`);
+    const st = row('스티로폼', '10 mm');
+    chk(st && nOld.every((k, i) => (k ? Math.abs(st.vals[i] - k * singles[i].sheet('g-b0').items.find(it => it.group === '스티로폼').qty) < 1e-6 : st.vals[i] == null)), '스티로폼 10 mm = 단면적 × 신구 개소');
+    const se = row('실런트'), se0 = all.sheet('m-general').items.find(it => it.group === '실런트');
+    chk(se && nOld.every((k, i) => (k ? se.vals[i] > (se0.vals[i] || 0) : Math.abs((se.vals[i] || 0) - (se0.vals[i] || 0)) < 1e-9)), '실런트: 신구접합 내면 추가');
+    chk(!all.sheet('m-general').items.some(it => it.group === '시트방수'), '신구접합 0 이면 시트방수 없음');
+}
 console.log(`${n}건 중 실패 ${fail}`);
 process.exit(fail ? 1 : 0);

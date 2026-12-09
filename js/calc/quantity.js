@@ -92,6 +92,7 @@ export function defaultQuantityOptions() {
         general: {
             shore: '강관', scaffold: '강관', scaffoldDeduct: 500,
             waterstop: '230 x 9.5', sealant: '20 x 25', styro: 20,
+            oldJoint: 0, styroOld: 10, sheetWp: 'T=2mm', sheetWpW: 400,   // 신구접합(기존 암거와 연결) 개소·스티로폼 두께·시트방수 규격·폭(mm)
             assembly: { body: '복잡', approach: '복잡', wall: '복잡', wing: '복잡' },
             agg: { base: 25, body: 25, approach: 25, lean: 40, mass: 40, cip: 25 },
             slump: { base: 15, body: 15, approach: 15, lean: 8, mass: 15, cip: 15 },
@@ -161,7 +162,7 @@ export const circled = (k) => (k >= 1 && k <= 50 ? [...CIRCLED][k - 1] : `(${k})
 /** 공종 순서 (집계표 정렬) */
 export const GROUP_ORDER = [
     '콘크리트', '콘크리트 타설', '거푸집', '동바리', '비계', '스페이서', '다웰바', '시공이음 면정리', '수팽창성 지수제', '지수판', '실런트',
-    '스티로폼', '아스팔트 방수', '보호몰탈', 'PVC Pipe', '부직포', 'Drain Board', '철근', '철근가공,조립',
+    '스티로폼', '시트방수', '아스팔트 방수', '보호몰탈', 'PVC Pipe', '부직포', 'Drain Board', '철근', '철근가공,조립',
     '터파기', '되메우기', '유용토', '잔토처리', '가시설', '기초잡석', '잡석채움',
 ];
 const gIdx = (g) => { const i = GROUP_ORDER.indexOf(g); return i < 0 ? 999 : i; };
@@ -588,6 +589,22 @@ function bodyGeneral(ctx, bi) {
             S.add({ group: '실런트', spec: o.general.sealant, unit: 'm' }, '(신축이음 - 외면 + 내면)', `${outerEx} + ${inner.map(m).join(' + ')}`);
         }
         if (it.styro) S.add({ group: '스티로폼', spec: `${o.general.styro} mm`, unit: 'm²' }, '(신축이음 단면)', f4(concreteArea(g) / 1e6));
+    }
+    // ── 신구접합 (기존 암거와 연결, 시점 블록에 모아 산출 — ACulvert '기존암거와 연결') ──
+    const nOld = bi === 0 ? Math.max(0, Math.round(n0(o.general.oldJoint))) : 0;
+    if (nOld > 0) {
+        if (it.styro) S.add({ group: '스티로폼', spec: `${n0(o.general.styroOld) || 10} mm`, unit: 'm²' }, '(신구접합 단면)', `${f4(concreteArea(g) / 1e6)} x ${nOld}`);
+        if (it.sealant) {
+            const inner = g.kind === 'U' ? [g.H * 2 + (g.inner ? g.inner.x1 - g.inner.x0 : 0)] : cellsOf(g).map(cc => perimeter(cc.poly));
+            S.add({ group: '실런트', spec: o.general.sealant, unit: 'm' }, '(신구접합 - 내면)', `(${inner.map(m).join(' + ')}) x ${nOld}`);
+        }
+        const outer = g.kind === 'U' ? `${m(g.Htot)} x 2` : `${m(g.W)} + ${m(g.Htot)} x 2`;
+        S.add({ group: '시트방수', spec: o.general.sheetWp || 'T=2mm', unit: 'm²' }, '(신구접합 - 상면 + 외측면)', `${m(n0(o.general.sheetWpW) || 400)} x (${outer}) x ${nOld}`);
+        if (it.dowel && c.dowel && c.dowel.use) {
+            const dw = c.dowel, ctc = n0(dw.ctc) || 300;
+            const k = Math.floor(g.W / ctc + 1e-9) + 1;
+            S.add({ group: '다웰바', spec: `${dw.dia}, L=${(n0(dw.len)).toLocaleString('en-US')}mm`, unit: 'EA' }, '(신구접합 - 하부슬래브)', `${k} x ${nOld}`, { text: `{INT(${m(g.W)} / ${m(ctc)}) + 1} x ${nOld} = ${k * nOld}` });
+        }
     }
     // 방수 / 보호몰탈
     if (it.waterproof) {
