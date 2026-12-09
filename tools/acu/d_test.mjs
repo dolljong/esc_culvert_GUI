@@ -226,4 +226,18 @@ if (fs.existsSync(a371)) {
     const s1 = all.find(x => /BLOCK1 구조도 \(1\)/.test(x.title)).build();
     chk(txt(s1).includes('R1'), '조립도 우각부 철근 기호 R1');
 }
+// P3-12: 구조도 (1) 열 배치 — 주철근 조립도는 같은 열에 세로로, 일반단면도는 그 왼쪽 열
+{
+    const mk = (col) => {
+        const p = M.normalizeProject(M.exampleProject());
+        p.output = { drawing: { culverts: { 0: { struct: { colLayout: col } } } } };
+        store.replace(p);
+        const d = SH.flatSheets(SH.listSheets(store.project)).find(x => /BLOCK1 구조도 \(1\)/.test(x.title)).build();
+        const at = (re) => d.entities.find(e => e.type === 'text' && re.test(e.str));
+        return { d, c1: at(/^CYCLE - 1/), c2: at(/^CYCLE - 2/), g: at(/^일반단면도$/) };
+    };
+    const on = mk(true), off = mk(false);
+    chk(on.c1 && on.c2 && Math.abs(on.c1.x - on.c2.x) < 1 && on.c1.y - on.c2.y > 100 && on.g.x < on.c1.x - 100 && !on.d.overflow, `열 배치: CYCLE-1/2 세로 (x ${Math.round(on.c1.x)}, y ${Math.round(on.c1.y)} / ${Math.round(on.c2.y)})`);
+    chk(Math.abs(off.c1.y - off.c2.y) < 1 && off.c2.x > off.c1.x + 100, '열 배치 끔: 종전 가로 배치');
+}
 console.log(`${n}건 중 실패 ${fail}`);

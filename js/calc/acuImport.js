@@ -28,6 +28,7 @@ import { createProject, defaultCulvert, defaultBoxSection, defaultHaunch } from 
 import { DEFAULT_DESIGN, SITE_CLASSES } from './design.js';
 import { defaultChecks } from './loadHelpers.js';
 import { defaultGround } from './ground.js';
+import { sectionGeom } from './sectionGeom.js';
 import { defaultWingPos, WING_KEYS } from './wingGeom.js';
 
 const MAGIC = 'HangilIT ACulvert';
@@ -382,6 +383,18 @@ export function acuToProject(r, name = 'ACulvert 가져오기') {
         ch.manualCalc = true; ch.manualBuoy = true;
         c.checks = ch;
     }
+    // 종단고: .acu 의 지반 EL 은 절대 표고인데 선형 종단고는 읽지 못한다 (기본 0) → 그대로 두면 지표가 암거보다 백수십 m 위가 되어
+    // 토공 상세·종단면도가 도곽을 넘는다. 지표 EL − 토피 = 암거 상단이 되도록 종단고(하부슬래브 상면)를 맞춘다. (하중·검토는 수동 토피라 영향 없음)
+    try {
+        const top = (r.geo || []).filter(L => L.use && isFinite(L.el)).sort((x, y) => y.el - x.el)[0];
+        const cov = r.checks && r.checks.length ? +r.checks[0].cover : NaN;
+        if (top && isFinite(cov) && Array.isArray(p.alignment.vip)) {
+            const g = sectionGeom(c, 0);
+            const el = +(top.el / 1000 - cov / 1000 - (g.Htot - g.refY) / 1000).toFixed(3);
+            p.alignment.vip = p.alignment.vip.map(v => ({ ...v, el }));
+            if (Array.isArray(p.alignment.groundLine)) p.alignment.groundLine = p.alignment.groundLine.map(v => ({ ...v, el: +(top.el / 1000).toFixed(3) }));
+        }
+    } catch { /* 종단고는 기본값 유지 */ }
     p.acuImport = { warnings: r.warnings.slice(), at: new Date().toISOString() };
     return p;
 }

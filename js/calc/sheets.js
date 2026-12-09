@@ -92,6 +92,7 @@ export function defaultCulvertDrawing() {
                 horz: true, shear: true, shapes: true, table: true, summary: true,
             },
             planMode: 'split', page: 'block', unitM: true, acuLayout: false,
+            colLayout: true,        // 구조도 (1) 열 묶음 배치: 일반도·BMD·SFD / 주철근 조립도(세로) / 상세 (P3-12)
             scales: { base: 50, main: 50, std: 50, genSection: 100, bmd: 100, sfd: 100, rail: 30, cut: 30, bracket: 30, anti: 30, median: 30, plan: 50, horz: 50, shear: 50, column: 20 },
             barGap: 800, rowsPerTable: 40,
         },
@@ -187,7 +188,7 @@ export const SETTINGS_UI = {
             { group: '수평/전단 철근', items: [['check', 'show.horz', '수평철근 배근도'], ['check', 'show.shear', '전단철근 배근도']] },
             { group: '철근재료표', items: [['check', 'show.shapes', '철근상세'], ['check', 'show.table', '철근재료표'], ['check', 'show.summary', '재료표 총계']] },
             { group: '출력옵션-페이지', items: [['radio', 'page', 'BLOCK별 출력', 'block'], ['radio', 'page', '동일 BLOCK 통합 출력', 'merge'], ['check', 'acuLayout', 'ACulvert 구성 (BMD·SFD·난간벽·노트는 첫 BLOCK 만, 수평·전단 시트 생략, 표준단면도는 (1), 뷰 제목·BLOCK1 표기)']] },
-            { group: '출력옵션', items: [['check', 'unitM', '재료표 길이 m 단위 출력']] },
+            { group: '출력옵션', items: [['check', 'unitM', '재료표 길이 m 단위 출력'], ['check', 'colLayout', '구조도 (1) 열 배치 (일반도·BMD·SFD / 주철근 조립도 세로 / 상세)']] },
         ],
         grids: [
             { head: ['설정항목', '스케일'], scale: true, rows: [['scales.base', '기본스케일'], ['scales.main', '주철근 조립도'], ['scales.std', '표준 단면도'], ['scales.genSection', '일반단면도'], ['scales.plan', '평면 배근도'], ['scales.horz', '수평철근 배근도'], ['scales.shear', '전단철근 배근도'], ['scales.bmd', 'BMD'], ['scales.sfd', 'SFD'], ['scales.rail', '난간벽상세'], ['scales.cut', '차수벽상세'], ['scales.bracket', '브래킷상세'], ['scales.anti', '부상방지저판상세'], ['scales.median', '중분대 상세'], ['scales.column', '기둥/거더 단면']] },
@@ -349,6 +350,40 @@ function tryLayout(items, area, gap, mode) {
     return out;
 }
 
+/**
+ * 열 묶음 배치 (ACulvert 구조도 (1): 왼쪽 일반도·BMD·SFD / 가운데 주철근 조립도 / 오른쪽 상세).
+ * 뷰의 col (0, 1, 2 …) 이 같은 것끼리 위에서 아래로 쌓고, 높이가 넘치면 그 묶음을 옆 열로 이어 놓는다.
+ * 반환: [{v, x, yTop, w, h}] | null (폭이 넘치면 null → 선반 배치로)
+ */
+function tryLayoutGroups(items, area, gap) {
+    const keys = [...new Set(items.map(i => i.v.col ?? 0))].sort((a, b) => a - b);
+    const cols = [];
+    for (const k of keys) {
+        let cur = [], h = 0;
+        for (const it of items.filter(i => (i.v.col ?? 0) === k)) {
+            if (it.h > area.h + 1e-6 || it.w > area.w + 1e-6) return null;
+            if (cur.length && h + gap + it.h > area.h) { cols.push(cur); cur = []; h = 0; }
+            h += (cur.length ? gap : 0) + it.h;
+            cur.push(it);
+        }
+        if (cur.length) cols.push(cur);
+    }
+    const ws = cols.map(c => Math.max(...c.map(i => i.w)));
+    const tot = ws.reduce((a, b) => a + b, 0);
+    if (tot + gap * (cols.length - 1) > area.w + 1e-6) return null;
+    const gx = Math.min(80, (area.w - tot) / (cols.length + 1));
+    const out = [];
+    let x = area.x + gx;
+    cols.forEach((c, ci) => {
+        const sh = c.reduce((a, i) => a + i.h, 0);
+        const gy = Math.min(45, (area.h - sh) / (c.length + 1));
+        let y = area.y + area.h - gy * 0.6;
+        for (const it of c) { out.push({ ...it, x: x + (ws[ci] - it.w) / 2, yTop: y }); y -= it.h + gy; }
+        x += ws[ci] + gx;
+    });
+    return out;
+}
+
 /** 뷰들을 영역에 배치 (넘치면 축척을 한 단계씩 키운다) 하고 시트에 합친다 */
 function packViews(sheet, area, views, G) {
     views = views.filter(v => v && v.d && v.d.entities.length);
@@ -357,7 +392,7 @@ function packViews(sheet, area, views, G) {
     let placed = null;
     for (let iter = 0; iter < 16 && !placed; iter++) {
         const items = views.map(v => ({ v, ...measure(v) })).filter(i => i.w > 0);
-        placed = tryLayout(items, area, gap, 'rows') || tryLayout(items, area, gap, 'cols');
+        placed = (items.some(i => i.v.col != null) ? tryLayoutGroups(items, area, gap) : null) || tryLayout(items, area, gap, 'rows') || tryLayout(items, area, gap, 'cols');
         if (placed) break;
         const scalable = G && G.fixScale !== false ? [] : views.filter(v => !v.fixed);
         if (!scalable.length) break;
@@ -2124,6 +2159,9 @@ export function listSheets(p, opts = {}) {
             const cycs = cyclesOf(st).filter(cy => Ss.show[`c${cy}`] !== false);
             const first = list === units[0] || !Ss.acuLayout;      // ACulvert: 공통 뷰는 첫 BLOCK 에만
             // (1) 주철근 조립도
+            // 열 묶음 (P3-12, ACulvert 구조도 (1)): 0 = 일반도·표준단면도·BMD·SFD, 1 = 주철근 조립도 (세로로), 2 = 상세·노트·표
+            const inCol = (k, v) => { for (const x of [].concat(v)) if (x && Ss.colLayout !== false) x.col = k; return v; };
+            const colOf = (v) => (!v ? v : inCol(/^(일 반 도|일반단면도|표준단면도|BMD|SFD)/.test(v.title || '') ? 0 : /CYCLE - /.test(v.title || '') ? 1 : 2, v));
             str.push(mkItem('구조도', T(), (m) => composeSheet(p, c, S, m, [
                 Ss.show.genSection ? safe('일반단면도', () => sectionView(p, c, bi, Ss.scales.genSection, Ss.acuLayout ? '일 반 도' : '일반단면도')) : null,
                 Ss.acuLayout && Ss.show.planSection ? safe('표준단면도', () => sectionView(p, c, bi, Ss.scales.std, '표준단면도')) : null,
@@ -2137,7 +2175,7 @@ export function listSheets(p, opts = {}) {
                 ...(Ss.show.bracket && bi === 0 ? bodyBracketViews(p, c, Ss.scales.bracket || 30, rowsOf) : []),
                 Ss.show.note && first ? safe('노트', () => notes(p, c, G, 'struct')) : null,
                 ...(Ss.acuLayout && Ss.show.table ? (() => { const dr = rowsOf(bi).filter(isDowelRow); return dr.length ? [safe('다웰바 재료표', () => tableBlock(dr, G, { title: '신축이음 다웰바 재료표', summary: dr, unitM: Ss.unitM, grade: `SD${fyOfCat(p, '')}` }))] : []; })() : []),
-            ])));
+            ].map(colOf))));
             // (2) 평면 배근도
             const g0 = safe('단면', () => sectionGeom(c, bi));
             // (2) 벽체 배근도 (ACulvert 구조도 (2): 표준단면도 + 좌/우측 벽체 외측·내측), 이어서 슬래브 평면 배근도
