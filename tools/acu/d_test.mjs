@@ -122,4 +122,14 @@ if (fs.existsSync(a371)) {
     chk(!miss.length && tt.some(t => /^fck = \d+ MPa, t = 400$/.test(t)), `일반도 접속슬래브 표기${miss.length ? ' 없음: ' + miss.join(', ') : ''}`);
     chk(d.entities.filter(e => e.layer === 'APPROACH').length >= 3, `접속슬래브 외곽 (평면 2 + 종단 1) ${d.entities.filter(e => e.layer === 'APPROACH').length}`);
 }
+// P3-5: 노트 — 되메움재 γ·φ·토압, 버림 두께·fck, 구조도 피복 문구
+{
+    const p = M.normalizeProject(M.exampleProject());
+    store.replace(p);
+    const all = SH.flatSheets(SH.listSheets(store.project));
+    const tg = txt(all.find(x => x.category === '일반도').build()).join('|');
+    chk(/되메움재 : 단위중량 γ = 19\.0 kN\/m³, 내부마찰각 φ = 30°/.test(tg) && /버림콘크리트 : 두께 \d+ mm, fck = \d+ MPa/.test(tg), '일반도 노트 되메움재·버림');
+    const ts = txt(all.find(x => x.category === '구조도').build()).join('|');
+    chk(/피복두께는 콘크리트 표면에서 주철근 중심까지의 거리이다 \(상부슬래브 상면 \d+/.test(ts), '구조도 노트 4 피복 문구·값');
+}
 console.log(`${n}건 중 실패 ${fail}`);

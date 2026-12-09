@@ -697,10 +697,21 @@ function notes(p, c, G, kind = 'gen') {
     ];
     if (kind === 'gen') {
         const st = jointStations(c);
-        base.push(`4. 암거 연장 L = ${fmtLen((st[st.length - 1] - st[0]) * 1000)} (${blocks(c).length} BLOCK)`);
-        base.push('5. 신축이음부에는 채움재 및 지수판을 설치한다.');
+        const des = getDesign(p);
+        const cu = des.culvert || {}, env = des.env || {};
+        const g0 = sectionGeom(c, 0);
+        const lean = g0.lean ? g0.lean.t : n0((c.section && c.section.lean && c.section.lean.t));
+        const ep = cu.earthP === '사용자입력' ? `K = ${cu.Kuser}` : `${cu.earthP || '정지'}토압`;
+        base.push(`4. 되메움재 : 단위중량 γ = ${(+cu.gBack || 19).toFixed(1)} kN/m³, 내부마찰각 φ = ${+cu.phiBack || 30}°, 수평토압 ${ep}`);
+        base.push(`5. 버림콘크리트 : 두께 ${lean > 0 ? `${lean} mm` : '없음'}${lean > 0 ? `, fck = ${+env.fckLean || 15} MPa` : ''}`);
+        base.push(`6. 암거 연장 L = ${fmtLen((st[st.length - 1] - st[0]) * 1000)} (${blocks(c).length} BLOCK)`);
+        base.push('7. 신축이음부에는 채움재 및 지수판을 설치한다.');
     } else {
-        base.push('4. 철근 피복두께는 철근 중심까지의 거리이다.');
+        const cv = (getSettings(c, 0).cover) || {};
+        const v = (m, f) => { const r = (cv[m] || {})[f]; return Array.isArray(r) ? r[0] : r; };
+        const parts = [['상부슬래브 상면', v('top', 'U')], ['상부슬래브 하면', v('top', 'L')], ['하부슬래브 상면', v('bottom', 'U')], ['하부슬래브 하면', v('bottom', 'L')], ['벽체 외측', v('left', 'O')], ['벽체 내측', v('left', 'I')]]
+            .filter(x => +x[1] > 0).map(([k, x]) => `${k} ${x}`);
+        base.push(`4. 피복두께는 콘크리트 표면에서 주철근 중심까지의 거리이다${parts.length ? ` (${parts.join(', ')} mm)` : ''}.`);
         base.push('5. 철근 길이는 이음 길이를 포함한 값이다.');
     }
     const d = new Drawing({ textHeight: PAPER_TH });
