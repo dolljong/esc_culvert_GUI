@@ -129,6 +129,41 @@ export function drawWallSection(d, row, ox = 0, oy = 0, sfx = '', opts = {}) {
         d.line(s.stem.xb0 + ox, y + oy, s.stem.xb1 + ox, y - (s.stem.xb1 - s.stem.xb0) * 0.03 + oy, { color: COLOR.YELLOW, layer: 'DRAIN' });
         d.circle(s.stem.xb0 + ox, y + oy, r, { color: COLOR.YELLOW, layer: 'DRAIN' });
     }
+    // 배면 성토 경사 · 부직포(DRAIN BOARD) · 상세 A (P3-6)
+    if (opts.fill) {
+        const f = opts.fill;
+        const G = { color: COLOR.GREEN, layer: 'TEXT' };
+        const x0 = s.stem.xt0 + ox, y0 = s.WH + oy;
+        const gst = { color: COLOR.YELLOW, layer: 'GROUND' };
+        // 날개벽 성토 입력 (fill: SL 수평 거리, SH 높이, slope1 1:n) 이 있으면 그 모양, 없으면 설계조건 배면 경사(°)
+        const n1 = +(f.shape && f.shape.slope1) || 0;
+        if (n1 > 0) {
+            const SL = Math.max(0, +f.shape.SL || 0), SH = Math.max(500, Math.min(+f.shape.SH || 2000, 3000));
+            d.pline([[x0, y0], [x0 - SL, y0], [x0 - SL - SH * n1, y0 + SH]], gst);
+            const xm = x0 - SL - SH * n1 / 2, ym = y0 + SH / 2;
+            d.text(xm - th * 0.8, ym + th * 0.4, `성토 1:${n1}`, { ...G, h: th * 0.7, align: 'right' });
+        } else {
+            const sl = Math.max(0, +f.slope || 0) * Math.PI / 180;
+            const Lf = Math.max(1500, s.W * 0.6);
+            d.line(x0, y0, x0 - Lf, y0 + Lf * Math.tan(sl), gst);
+            const slTxt = sl > 1e-6 ? `성토 1:${(1 / Math.tan(sl)).toFixed(1)}` : '성토 (수평)';
+            d.text(x0 - Lf * 0.55, y0 + Lf * 0.55 * Math.tan(sl) + th * 0.5, slTxt, { ...G, h: th * 0.7 });
+        }
+        // 배면 부직포 (벽체 배면, 기초 상단 ~ 상단 − 표토)
+        const off = Math.max(20, th * 0.25);
+        const yb = s.yJ + oy, xb = s.stem.xb0 + ox;
+        d.line(xb - off, yb, x0 - off, y0 - th * 0.6, { color: COLOR.GREEN, layer: 'DRAIN', dash: 'hidden' });
+        const ym = (yb + y0) / 2, xm = (xb + x0) / 2 - off;
+        const lab = /Drain/i.test(f.nonwoven || '') ? ['DRAIN BOARD', '부직포 (P.P MAT)'] : ['부직포 (P.P MAT)'];
+        d.line(xm, ym, xm - th * 4, ym + th * 1.5, { color: COLOR.GREEN, layer: 'TEXT' });
+        lab.forEach((t, i) => d.text(xm - th * 4.2, ym + th * 1.5 - i * th * 1.1, t, { ...G, h: th * 0.7, align: 'right', valign: 'middle' }));
+        if (opts.drain && opts.drain.use && f.detailA) {
+            const y = s.yJ + (+opts.drain.dV || 0) + oy;
+            const r = Math.max(th * 1.6, 300);
+            d.circle(xb, y, r, { color: COLOR.RED, layer: 'TEXT', dash: 'hidden' });
+            d.text(xb - r * 0.8, y + r * 0.9, 'A', { color: COLOR.RED, h: th * 0.9, layer: 'TEXT' });
+        }
+    }
     if (opts.dims === false) return s;
     const n = (k) => (opts.names === false ? undefined : k + sfx);
     // 상단 WT
@@ -207,7 +242,7 @@ export function drawWallElevation(d, rows, L, ox = 0, oy = 0, opts = {}) {
  * rowsOf(key) → [시점단면, 종점단면] 행
  * 반환: 그린 날개벽 수
  */
-export function drawWallPlan(d, p, c, end, rowsOf) {
+export function drawWallPlan(d, p, c, end, rowsOf, opts = {}) {
     const th = d.textHeight;
     const ws = installedWings(c).filter(w => w.key[0] === end);
     if (!ws.some(w => w.type === '옹벽식')) return 0;
@@ -229,6 +264,16 @@ export function drawWallPlan(d, p, c, end, rowsOf) {
         const L = wp.len;
         // 단면 x (뒷굽 끝 0 → 앞굽 끝) 를 평면 좌표로: 날개벽 선에서 배면 방향으로 (xt1 - x)
         const at = (S, s, x) => G([wp.root[0] + wp.dir[0] * s + wp.back[0] * (S.stem.xt1 - x), wp.root[1] + wp.dir[1] * s + wp.back[1] * (S.stem.xt1 - x)]);
+        // 단면 절단선 (시점 단면 · 종점 단면) — 문자 A, B, C, D … (opts.cuts = { [key]: ['A','B'] })
+        const cut = opts.cuts && opts.cuts[w.key];
+        if (cut) {
+            const ext = Math.max(600, th * 2.5);
+            [[S0, Math.min(L * 0.08, 500)], [S1, L - Math.min(L * 0.08, 500)]].forEach(([S, sAt], k) => {
+                const a = at(S, sAt, -ext), b = at(S, sAt, S.W + ext);
+                d.line(a[0], a[1], b[0], b[1], { color: COLOR.RED, layer: 'CUT', dash: 'center' });
+                for (const q of [a, b]) d.text(q[0], q[1] + th * 0.3, cut[k], { color: COLOR.RED, h: th, layer: 'TEXT' });
+            });
+        }
         const seg = (f0, f1, st) => { const a = at(S0, 0, f0(S0)), b = at(S1, L, f1(S1)); d.line(a[0], a[1], b[0], b[1], st); };
         const both = (f, st) => seg(f, f, st);
         // 기초 외곽
@@ -279,4 +324,44 @@ export function drawWallPlan(d, p, c, end, rowsOf) {
         d.text(cm[0], cm[1], '암거 본체', { color: COLOR.WHITE, h: th * 0.8, valign: 'middle', layer: 'TEXT' });
     }
     return ws.length;
+}
+
+/**
+ * 상세 A — 배수파이프·DRAIN BOARD 상세 (옹벽식 날개벽 벽체 배면, 국부 좌표 mm: 벽체 배면 x = 0, 배수구 중심 y = 0)
+ * row: 날개벽 단면 행, drain: { dia, ctcH, dV }, opts.nonwoven: 부직포 수량 규칙
+ */
+export function drawDrainDetail(d, row, drain = {}, opts = {}) {
+    const th = d.textHeight;
+    const S = wallSection(row);
+    const t = Math.max(200, Math.round(S.stem.xb1 - S.stem.xb0));
+    const r = Math.max(25, (+drain.dia || 100) / 2);
+    const Hh = Math.max(600, r * 8);
+    const G = { color: COLOR.GREEN, layer: 'TEXT' };
+    const brk = (x0, x1, y) => d.pline([[x0, y], [(x0 + x1) / 2 - 30, y], [(x0 + x1) / 2, y + 60], [(x0 + x1) / 2 + 30, y - 60], [(x0 + x1) / 2 + 60, y], [x1, y]], { ...CY });
+    // 벽체 일부
+    d.line(0, -Hh, 0, Hh, CY);
+    d.line(t, -Hh, t, Hh, CY);
+    brk(0, t, Hh); brk(0, t, -Hh);
+    // DRAIN BOARD (T=20) + 부직포
+    const bt = 20;
+    d.pline([[-bt, -Hh], [0, -Hh], [0, Hh], [-bt, Hh]], { color: COLOR.GREEN, layer: 'DRAIN', closed: true });
+    d.line(-bt - 10, -Hh, -bt - 10, Hh, { color: COLOR.MAGENTA ?? COLOR.GREEN, layer: 'DRAIN', dash: 'hidden' });
+    // 배수파이프 (전면으로 2 % 내림)
+    const s2 = 0.02, xa = -bt - 150, xe = t + 50;
+    const y = (x) => -s2 * (x - xa);
+    d.line(xa, y(xa) + r, xe, y(xe) + r, { color: COLOR.YELLOW, layer: 'DRAIN' });
+    d.line(xa, y(xa) - r, xe, y(xe) - r, { color: COLOR.YELLOW, layer: 'DRAIN' });
+    d.line(xa, y(xa) - r, xa, y(xa) + r, { color: COLOR.YELLOW, layer: 'DRAIN' });
+    // 필터재 (잡석)
+    const fw = Math.max(300, r * 4);
+    d.pline([[-bt - 10, -fw / 2], [-bt - 10 - fw, -fw / 2], [-bt - 10 - fw, fw / 2], [-bt - 10, fw / 2]], { color: COLOR.GRAY, layer: 'DRAIN', dash: 'hidden' });
+    // 표기 (지시선)
+    const lab = (px, py, tx, ty, txt) => { d.line(px, py, tx, ty, G); d.line(tx, ty, tx - th * 0.4 * txt.length * 0.6, ty, G); d.text(tx - th * 0.2, ty + th * 0.15, txt, { ...G, h: th * 0.7, align: 'right', valign: 'bottom' }); };
+    lab(-bt / 2, Hh * 0.7, -fw - th * 4, Hh * 0.9, 'DRAIN BOARD (T=20mm)');
+    lab(-bt - 10, Hh * 0.45, -fw - th * 4, Hh * 0.65, opts.nonwoven && !/Drain/i.test(opts.nonwoven) ? '부직포 (P.P MAT, 감싸기)' : '부직포 (P.P MAT)');
+    lab(-bt - 10 - fw * 0.5, -fw * 0.4, -fw - th * 4, -Hh * 0.5, '필터재 (잡석)');
+    d.text(t / 2 + th, y(t / 2) + r + th * 0.6, `PVC Φ${+drain.dia || 100} (S=2%)`, { ...G, h: th * 0.7, align: 'left' });
+    d.text(t / 2, -Hh - th * 1.6, `배수구 간격 : 수평 CTC ${+drain.ctcH || 3000}`, { ...G, h: th * 0.7 });
+    d.dimH(0, t, Hh, Hh + th * 1.6);
+    return { t };
 }

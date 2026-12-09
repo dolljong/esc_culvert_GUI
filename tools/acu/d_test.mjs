@@ -132,4 +132,21 @@ if (fs.existsSync(a371)) {
     const ts = txt(all.find(x => x.category === '구조도').build()).join('|');
     chk(/피복두께는 콘크리트 표면에서 주철근 중심까지의 거리이다 \(상부슬래브 상면 \d+/.test(ts), '구조도 노트 4 피복 문구·값');
 }
+// P3-6: 날개벽 일반도 — 좌우 함께 정면도, 평면 절단선 A~D ↔ 단면 제목, 성토 경사·부직포, 상세 A
+{
+    const WG = await import(R('calc/wingGeom.js'));
+    const p = M.normalizeProject(M.exampleProject());
+    const c = p.culverts[0];
+    c.wings = c.wings || {};
+    c.wings.pos = c.wings.pos || WG.defaultWingPosFor(c);
+    c.wings.pos.SL.type = '옹벽식'; c.wings.pos.SR.type = '옹벽식';
+    c.wings.dim = { ...(c.wings.dim || {}), SL: { ...((c.wings.dim || {}).SL || {}), wall: WG.defaultWallDim(c) }, SR: { ...((c.wings.dim || {}).SR || {}), wall: WG.defaultWallDim(c) } };
+    store.replace(p);
+    const g2 = SH.flatSheets(SH.listSheets(store.project)).find(x => /일반도\(2\)/.test(x.title));
+    const tt = txt(g2.build());
+    chk(tt.includes('시점부 날개벽 정면도') && !tt.some(t => /^시점부\((좌|우)\) 정면도$/.test(t)), '시점 좌·우 옹벽식 → 한 정면도');
+    chk(['A', 'B', 'C', 'D'].every(k => tt.filter(t => t === k).length >= 2) && ['A', 'B', 'C', 'D'].every(k => tt.some(t => t.startsWith(`단면 ${k}-${k}`))), '평면 절단선 A~D ↔ 단면 A-A ~ D-D');
+    chk(tt.filter(t => t === '성토 1:1.5').length === 4 && tt.some(t => /부직포/.test(t)), '단면 성토 경사 1:1.5·부직포');
+    chk(tt.includes('상세 A (배수파이프 · DRAIN BOARD)') && tt.includes('DRAIN BOARD (T=20mm)') && tt.some(t => /^PVC Φ100/.test(t)), '상세 A (DRAIN BOARD)');
+}
 console.log(`${n}건 중 실패 ${fail}`);

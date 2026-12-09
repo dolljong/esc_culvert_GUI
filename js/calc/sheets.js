@@ -32,7 +32,7 @@ import { drawSection } from '../draw/sectionDraw.js';
 import { drawCulvertPlan, drawCenterLine, drawProfile } from '../draw/planDraw.js';
 import { drawBars, drawBarMarks, drawSpliceTicks, drawDots, drawForceDiagram, drawHaunchBars, BAR_COLOR, OTHER_COLOR } from '../draw/rebarDraw.js';
 import { groupShapes, drawBarShapeGroup } from '../draw/barShapes.js';
-import { drawWingsPlan, drawWallPlan, drawIntegralElevation, drawIntegralSection, drawWallSection, drawWallElevation } from '../draw/wingDraw.js';
+import { drawWingsPlan, drawWallPlan, drawIntegralElevation, drawIntegralSection, drawWallSection, drawWallElevation, drawDrainDetail } from '../draw/wingDraw.js';
 import { mainBarLayout, syncMarks, getSettings, cyclesOf, zonesOf, getRebarCommon, materials, normDia, DIAS, barD, hText, fyOfCat } from './rebar.js';
 import { horzLayout, horzMarks } from './rebarHorz.js';
 import { shearLayout } from './shearBars.js';
@@ -80,7 +80,7 @@ export function defaultCulvertDrawing() {
                 approach: true, earth: true, bracket: true,
             },
             page: 'all', blockN: 1, onePage: false, fillLine: true, fillDim: false, groundInfo: true,
-            scales: { base: 100, cjoint: 20, rail: 20, cut: 20, column: 20, wingSection: 100, wingDrain: 100, gutter: 30, approach: 50, expJoint: 20, bracket: 30 },
+            scales: { base: 100, cjoint: 20, rail: 20, cut: 20, column: 20, wingSection: 100, wingDrain: 20, gutter: 30, approach: 50, expJoint: 20, bracket: 30 },
         },
         struct: {
             show: {
@@ -732,13 +732,23 @@ function wingLen(c, key) {
 function wingGeneralViews(p, c, Sg) {
     const out = [];
     const s = Sg.scales.wingSection || 100;
+    const wallW = installedWings(c).filter(w => w.type === '옹벽식');
+    const drainOf = (key) => c.wings && c.wings.dim && c.wings.dim[key] && c.wings.dim[key].wall && c.wings.dim[key].wall.drain;
+    const wallFillOf = (key) => c.wings && c.wings.dim && c.wings.dim[key] && c.wings.dim[key].wall && c.wings.dim[key].wall.fill;
+    const qG = (() => { try { return getQuantityOptions(p, Math.max(0, (p.culverts || []).indexOf(c))).general; } catch { return {}; } })();
+    const fill = { slope: +((getDesign(p).wing || {}).slope) || 0, nonwoven: qG.nonwovenRule, detailA: !!Sg.show.wingDrain };
+    // 단면 절단선 문자: 끝(시점/종점)마다 옹벽식 날개벽 순서대로 A-B, C-D
+    const cuts = {};
+    for (const end of ['S', 'E']) wallW.filter(w => w.key[0] === end).forEach((w, i) => { cuts[w.key] = [String.fromCharCode(65 + i * 2), String.fromCharCode(66 + i * 2)]; });
+    const usePlan = !!Sg.show.wingPlan;
     // 옹벽 평면도 (시점부/종점부, 옹벽식 날개벽이 있을 때)
-    if (Sg.show.wingPlan) {
+    if (usePlan) {
         for (const end of ['S', 'E']) {
             if (end === 'S' ? !Sg.show.wingStart : !Sg.show.wingEnd) continue;
-            out.push(safe(`${end} 옹벽 평면도`, () => { const d = vd(s); return drawWallPlan(d, p, c, end, (key) => wingRows(c, key)) ? view(d, s, `${end === 'S' ? '시점부' : '종점부'} 옹벽 평면도`) : null; }));
+            out.push(safe(`${end} 옹벽 평면도`, () => { const d = vd(s); return drawWallPlan(d, p, c, end, (key) => wingRows(c, key), { cuts }) ? view(d, s, `${end === 'S' ? '시점부' : '종점부'} 옹벽 평면도`) : null; }));
         }
     }
+    const done = new Set();
     for (const w of installedWings(c)) {
         const start = w.key[0] === 'S';
         if (start ? !Sg.show.wingStart : !Sg.show.wingEnd) continue;
@@ -746,17 +756,56 @@ function wingGeneralViews(p, c, Sg) {
         if (w.type === '일체식') {
             out.push(safe(`${nm} 정면도`, () => { const d = vd(s); drawIntegralElevation(d, c, w.key, 0, 0, { title: ' ', p }); return view(d, s, `${nm} 정면도`, { dropText: [' '] }); }));
             if (Sg.show.wingSection) out.push(safe(`${nm} 단면도`, () => { const d = vd(s * 0.5 >= 20 ? s / 2 : s); drawIntegralSection(d, c, w.key, 0, 0); return view(d, s * 0.5 >= 20 ? s / 2 : s, `${nm} 단면도`, { dropText: ['단면'] }); }));
-        } else {
-            const rows = wingRows(c, w.key);
-            const drain = c.wings && c.wings.dim && c.wings.dim[w.key] && c.wings.dim[w.key].wall && c.wings.dim[w.key].wall.drain;
-            out.push(safe(`${nm} 정면도`, () => { const d = vd(s); drawWallElevation(d, rows, wingLen(c, w.key), 0, 0, { drain: Sg.show.wingDrain ? drain : null }); return view(d, s, `${nm} 정면도`); }));
-            if (Sg.show.wingSection) {
-                out.push(safe(`${nm} 시점단면`, () => { const d = vd(s); drawWallSection(d, rows[0], 0, 0, '', { names: false, drain: Sg.show.wingDrain ? drain : null }); return view(d, s, `${nm} 단면 (시점)`); }));
-                out.push(safe(`${nm} 종점단면`, () => { const d = vd(s); drawWallSection(d, rows[1], 0, 0, '', { names: false, drain: Sg.show.wingDrain ? drain : null }); return view(d, s, `${nm} 단면 (종점)`); }));
+            continue;
+        }
+        const rows = wingRows(c, w.key);
+        const drain = drainOf(w.key);
+        const end = w.key[0];
+        // 정면도: 같은 끝의 좌·우가 모두 옹벽식이면 암거 단부를 사이에 두고 한 뷰로
+        const pair = wallW.filter(x => x.key[0] === end);
+        if (pair.length === 2) {
+            if (!done.has(end)) {
+                done.add(end);
+                out.push(safe(`${end} 날개벽 정면도`, () => wallPairElevation(p, c, end, pair, s, Sg)));
             }
+        } else out.push(safe(`${nm} 정면도`, () => { const d = vd(s); drawWallElevation(d, rows, wingLen(c, w.key), 0, 0, { drain: Sg.show.wingDrain ? drain : null }); return view(d, s, `${nm} 정면도`); }));
+        if (Sg.show.wingSection) {
+            const [a, b] = usePlan ? cuts[w.key] : [null, null];
+            out.push(safe(`${nm} 시점단면`, () => { const d = vd(s); drawWallSection(d, rows[0], 0, 0, '', { names: false, drain: Sg.show.wingDrain ? drain : null, fill: { ...fill, shape: wallFillOf(w.key) } }); return view(d, s, a ? `단면 ${a}-${a} (${nm} 시점)` : `${nm} 단면 (시점)`); }));
+            out.push(safe(`${nm} 종점단면`, () => { const d = vd(s); drawWallSection(d, rows[1], 0, 0, '', { names: false, drain: Sg.show.wingDrain ? drain : null, fill: { ...fill, shape: wallFillOf(w.key) } }); return view(d, s, b ? `단면 ${b}-${b} (${nm} 종점)` : `${nm} 단면 (종점)`); }));
         }
     }
+    // 상세 A (배수파이프·DRAIN BOARD): 배수공이 있는 첫 옹벽식 날개벽
+    const wd = Sg.show.wingDrain && wallW.find(w => (drainOf(w.key) || {}).use);
+    if (wd) {
+        const sd = Sg.scales.wingDrain || 20;
+        out.push(safe('상세 A', () => { const d = vd(sd); drawDrainDetail(d, wingRows(c, wd.key)[0], drainOf(wd.key), { nonwoven: qG.nonwovenRule }); return view(d, sd, '상세 A (배수파이프 · DRAIN BOARD)'); }));
+    }
     return out;
+}
+
+/** 같은 끝의 좌·우 옹벽식 날개벽 정면도 (암거 단부 단면을 사이에, 벽체 상단을 암거 상단에 맞춤) */
+function wallPairElevation(p, c, end, pair, s, Sg) {
+    const d = vd(s);
+    const bi = end === 'S' ? 0 : blocks(c).length - 1;
+    const g = sectionGeom(c, bi);
+    drawSection(d, c, bi, { simple: true });
+    const th = d.textHeight;
+    const drainOf = (key) => c.wings && c.wings.dim && c.wings.dim[key] && c.wings.dim[key].wall && c.wings.dim[key].wall.drain;
+    for (const w of pair) {
+        const rows = wingRows(c, w.key);
+        const L = wingLen(c, w.key);
+        const left = w.key[1] === 'L';
+        const rr = left ? [rows[1], rows[0]] : rows;          // 좌측은 끝단이 바깥(왼쪽)
+        const root = rows[0];
+        const oy = g.Htot - (+root.EL || 0) * 1000;
+        const ox = left ? -L : g.W;
+        drawWallElevation(d, rr, L, ox, oy, { drain: Sg.show.wingDrain ? drainOf(w.key) : null });
+        const yl = Math.min(oy + ((+rows[0].EL || 0) * 1000 - (+rows[0].WH || 0)), oy + ((+rows[1].EL || 0) * 1000 - (+rows[1].WH || 0))) - th * 6;
+        d.text(ox + L / 2, yl, WING_NAMES[w.key], { color: COLOR.GREEN, h: th * 0.8, layer: 'TEXT' });
+    }
+    d.text(g.W / 2, -th * 6, '암거 단부', { color: COLOR.GREEN, h: th * 0.8, layer: 'TEXT' });
+    return view(d, s, `${end === 'S' ? '시점부' : '종점부'} 날개벽 정면도`);
 }
 
 function approachGeneralViews(p, c, Sg) {
