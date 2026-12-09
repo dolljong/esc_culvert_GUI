@@ -1,4 +1,4 @@
-// 도면 D-2 (옹벽식 날개벽 활동방지벽 상세·주철근 조립도), D-3 (ACulvert 블록 구성: 공통 뷰는 첫 BLOCK, 블록당 4장)
+// 도면 D-2, D-4 (신축이음·시공이음 상세 표기) (옹벽식 날개벽 활동방지벽 상세·주철근 조립도), D-3 (ACulvert 블록 구성: 공통 뷰는 첫 BLOCK, 블록당 4장)
 globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
 import fs from 'fs'; import zlib from 'zlib'; import path from 'path'; import { pathToFileURL } from 'url';
 const R = (m) => pathToFileURL(path.resolve('js', m)).href;
@@ -32,5 +32,16 @@ if (fs.existsSync(acu)) {
     chk(per(on).every(v => v === 4) && per(off).every(v => v === 5), `블록당 장수 기본 ${per(off).join('/')} → ACulvert 구성 ${per(on).join('/')} (ACulvert 4/4/3)`);
     const common = (st, b) => txt(st.find(x => new RegExp(`BLOCK${b}\\b`).test(x.title)).build()).filter(t => /BMD|SFD|난간벽 상세/.test(t)).length;
     chk(common(on, 1) > 0 && common(on, 2) === 0 && common(off, 2) > 0, 'BMD·SFD·난간벽 상세는 첫 BLOCK 만');
+}
+// D-4: 신축이음·시공이음 상세 표기 (371 일반도)
+const a371 = 'aculvert/수로암거설계자료/02.암거계산서/02.수로암거/INPUT/0+371.42/수로암거(STA371).acu';
+if (fs.existsSync(a371)) {
+    const { project } = await importAcu(fs.readFileSync(a371), 'x', (u) => zlib.inflateSync(u));
+    store.replace(M.normalizeProject(project));
+    const g1 = SH.flatSheets(SH.listSheets(store.project)).find(x => x.category === '일반도');
+    const tt = txt(g1.build()).join('|');
+    const need = ['실런트 20MMX25MM', '지수판 230MMX9.5MM', '방수재', 'DOWEL CAP', '녹막이 페인트(2회)', '우수유입방지벽', '채움재 (T=20MM)', '수팽창성 지수재', 'DOWEL BAR Φ'];
+    const miss = need.filter(k => !tt.includes(k));
+    chk(!miss.length, `신축이음·시공이음 상세 표기${miss.length ? ' 없음: ' + miss.join(', ') : ''}`);
 }
 console.log(`${n}건 중 실패 ${fail}`);

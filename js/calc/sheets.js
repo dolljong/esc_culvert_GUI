@@ -25,6 +25,7 @@ import { drawTable, drawNoteBox, drawViewTitle } from '../draw/tableDraw.js';
 import { blocks, jointStations, sectionOf } from '../core/model.js';
 import { sectionGeom, haunchSize } from './sectionGeom.js';
 import { getDesign } from './design.js';
+import { getQuantityOptions } from './quantity.js';
 import { foundRowOfBlock } from './foundType.js';
 import { getHorizontal } from './alignment.js';
 import { drawSection } from '../draw/sectionDraw.js';
@@ -511,12 +512,12 @@ function distinctSections(c, list) {
 function cjointView(c, Sg) {
     if (!SCR.cjoint) return null;
     const cj = c.cjoint || SCR.cjoint.defaultCjoint(c);
-    const d = SCR.cjoint.keywayDrawing(cj);
+    const d = SCR.cjoint.keywayDrawing(cj, { swell: true });
     return view(d, Sg.scales.cjoint, '시공이음 상세', { dropText: ['시공이음 상세'] });
 }
 
-/** 신축이음 상세: 두 블록 맞댐 + 채움재 + 다웰바 */
-function expJointView(c, part, Sg) {
+/** 신축이음 상세: 두 블록 맞댐 + 채움재·실런트·지수판·방수재 + 다웰바(캡·녹막이), 상부는 우수유입방지벽 (ACulvert 일반도) */
+function expJointView(p, c, part, Sg) {
     const g = sectionGeom(c, 0);
     const t = part === 'top' ? g.UT : part === 'bottom' ? g.LT : g.WL;
     if (!(t > 0)) return null;
@@ -527,23 +528,60 @@ function expJointView(c, part, Sg) {
     const th = d.textHeight;
     const L = Math.max(600, t * 1.6);
     const cy = { color: COLOR.CYAN, layer: 'CONC' };
+    const G = (() => { try { return getQuantityOptions(p, Math.max(0, (p.culverts || []).indexOf(c))).general; } catch { return {}; } })();
+    const sealSpec = String(G.sealant || '20 x 25').replace(/\s*x\s*/i, 'MMX') + 'MM';
+    const wsSpec = String(G.waterstop || '230 x 9.5').replace(/\s*x\s*/i, 'MMX') + 'MM';
+    // 내면·외면 (상부: 위가 외면, 하부·벽체: 아래가 외면)
+    const yIn = part === 'top' ? 0 : t, yOut = part === 'top' ? t : 0, sgOut = part === 'top' ? 1 : -1;
     d.rect(-gap / 2 - L, 0, L, t, cy);
     d.rect(gap / 2, 0, L, t, cy);
     // 절단선
     for (const x of [-gap / 2 - L, gap / 2 + L]) d.pline([[x, -th * 0.5], [x, t * 0.4], [x + th * 0.4 * Math.sign(x), t * 0.5], [x - th * 0.4 * Math.sign(x), t * 0.55], [x, t * 0.65], [x, t + th * 0.5]], { color: COLOR.CYAN, layer: 'CONC' });
-    // 채움재 / 실링
+    const G2 = { color: COLOR.GREEN };
+    // 인출선: 외면/내면 바깥으로 단을 나눠 쌓는다 (side −1 왼쪽, +1 오른쪽)
+    const lab = (pt, side, outer, k, str) => {
+        const yb = outer ? yOut + sgOut * th * (1.6 + 1.6 * k) : yIn - sgOut * th * (1.6 + 1.6 * k);
+        const xe = side * (gap / 2 + L * 0.35 + th * 2.5 * k);
+        d.leader([pt, [xe, yb], [xe + side * th, yb]], str, G2);
+    };
+    // 채움재
     d.hatch([[-gap / 2, 0], [gap / 2, 0], [gap / 2, t], [-gap / 2, t]], { color: COLOR.YELLOW, pattern: 'dots', layer: 'FILL' });
-    d.rect(-gap / 2, t - Math.min(30, t * 0.1), gap, Math.min(30, t * 0.1), { color: COLOR.YELLOW, layer: 'FILL' });
+    // 실런트 (내면)
+    const sd = Math.min(25, t * 0.1);
+    d.rect(-gap / 2, part === 'top' ? 0 : t - sd, gap, sd, { color: COLOR.YELLOW, fill: COLOR.YELLOW, layer: 'FILL' });
+    lab([0, yIn], -1, false, 0, `실런트 ${sealSpec}`);
+    // 지수판 (외면 쪽 1/3)
+    const yW = yOut - sgOut * t / 3, wW = parseFloat(G.waterstop) || 230;
+    d.line(-wW / 2, yW, wW / 2, yW, { color: COLOR.BLUE, layer: 'FILL', width: 2 });
+    lab([wW / 2, yW], 1, true, 0, `지수판 ${wsSpec}`);
+    // 방수재 (외면, 이음 양쪽)
+    const wpL = Math.min(L * 0.8, 500);
+    d.line(-wpL, yOut + sgOut * 4, wpL, yOut + sgOut * 4, { color: COLOR.MAGENTA, layer: 'FILL', width: 2 });
+    lab([-wpL * 0.8, yOut + sgOut * 4], -1, true, 0, '방수재');
+    lab([0, yOut - sgOut * t * 0.15], -1, true, 1, `채움재 (T=${gap}MM)`);
+    // 우수유입방지벽 (상부 슬래브 위, 100 x 200)
+    if (part === 'top') {
+        d.rect(gap / 2, t + 8, 100, 200, { color: COLOR.CYAN, layer: 'CONC' });
+        let fck = 24;
+        try { fck = getDesign(p).env.fck || fck; } catch { /* 기본 */ }
+        lab([gap / 2 + 100, t + 150], 1, true, 1, `우수유입방지벽 fck=${fck}MPa (100x200)`);
+    }
     const dw = c.dowel || {};
     if (dw.use !== false && (part === 'bottom' || (part === 'top' && dw.top !== false) || (part === 'wall' && dw.wall !== false))) {
         const len = n0(dw.len) || 1000;
-        d.line(-len / 2, t / 2, len / 2, t / 2, { color: COLOR.MAGENTA, layer: 'REBAR', width: 2 });
-        d.rect(gap / 2, t / 2 - barD(dw.dia || 'D32') * 0.7, len / 2 - gap / 2, barD(dw.dia || 'D32') * 1.4, { color: COLOR.YELLOW, layer: 'REBAR' });
-        d.leader([[len / 4, t / 2], [len / 4 + th * 2, t + th * 2]], `다웰바 ${dw.dia || 'D32'} CTC ${dw.ctc || 150}, L=${fmtLen(len)}`, { color: COLOR.GREEN });
+        const dia = dw.dia || 'D32';
+        const yD = t / 2;
+        d.line(-len / 2, yD, len / 2, yD, { color: COLOR.MAGENTA, layer: 'REBAR', width: 2 });
+        // 다웰 캡 (끝 100) + 녹막이 페인트 (캡 쪽 절반)
+        const capL = 100, r = barD(dia) * 0.7;
+        d.rect(len / 2 - capL, yD - r, capL + 20, 2 * r, { color: COLOR.YELLOW, layer: 'REBAR' });
+        d.rect(gap / 2, yD - r * 0.6, len / 2 - capL - gap / 2, r * 1.2, { color: COLOR.YELLOW, layer: 'REBAR', dash: 'hidden' });
+        lab([-len / 4, yD], -1, false, 1, `DOWEL BAR ${dia.replace(/^D/, 'Φ')} C.T.C${dw.ctc || 150} L=${fmtLen(len)}`);
+        lab([len / 4, yD], 1, false, 0, '녹막이 페인트(2회)');
+        lab([len / 2, yD], 1, false, 1, 'DOWEL CAP');
     }
-    d.leader([[0, t * 0.3], [-th * 3, -th * 2.5]], '채움재 (T=' + gap + ')', { color: COLOR.GREEN });
     d.dimV(0, t, -gap / 2 - L, -gap / 2 - L - th * 2.5);
-    d.dimH(-gap / 2, gap / 2, t, t + th * 2.2, String(gap));
+    d.dimH(-gap / 2, gap / 2, yIn, yIn - sgOut * th * 2.2, String(gap));
     const nm = part === 'top' ? '상부 슬래브' : part === 'bottom' ? '하부 슬래브' : '벽체';
     return view(d, s, `신축이음 상세 (${nm})`);
 }
@@ -1759,9 +1797,9 @@ export function listSheets(p, opts = {}) {
             const vs = [];
             if (Sg.show.cjoint) vs.push(safe('시공이음', () => cjointView(c, Sg)));
             if (nb > 1) {
-                if (Sg.show.expTop && sectionGeom(c, 0).kind !== 'U') vs.push(safe('신축이음 상부', () => expJointView(c, 'top', Sg)));
-                if (Sg.show.expBottom) vs.push(safe('신축이음 하부', () => expJointView(c, 'bottom', Sg)));
-                if (Sg.show.expWall) vs.push(safe('신축이음 벽체', () => expJointView(c, 'wall', Sg)));
+                if (Sg.show.expTop && sectionGeom(c, 0).kind !== 'U') vs.push(safe('신축이음 상부', () => expJointView(p, c, 'top', Sg)));
+                if (Sg.show.expBottom) vs.push(safe('신축이음 하부', () => expJointView(p, c, 'bottom', Sg)));
+                if (Sg.show.expWall) vs.push(safe('신축이음 벽체', () => expJointView(p, c, 'wall', Sg)));
             }
             if (Sg.show.column) vs.push(safe('기둥', () => columnView(c, Sg)));
             if (Sg.show.rail) vs.push(safe('난간벽', () => railView(c, 'rail', Sg.scales.rail, '난간벽 상세')));

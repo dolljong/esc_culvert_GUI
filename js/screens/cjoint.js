@@ -182,7 +182,8 @@ export function drawJoints(d, c, cj) {
 }
 
 /** 시공이음 상세 (전단키 단면) */
-export function keywayDrawing(cj) {
+/** opt.swell: 수팽창성 지수재 표기 (도면) */
+export function keywayDrawing(cj, opt = {}) {
     const W1 = +cj.W1 || 0, W2 = +cj.W2 || 0, H = +cj.H || 0;
     const tot = W1 + 2 * W2;
     const d = new Drawing({ textHeight: Math.max(8, Math.max(tot, H * 2) / 16) });
@@ -198,6 +199,7 @@ export function keywayDrawing(cj) {
     d.dimH(x0 + W2 + W1, x0 + tot, -H, yb, undefined, { name: 'W2' });
     d.dimH(x0, x0 + tot, -H, yb - th * 2.6);
     d.dimV(-H, 0, x0 + tot, x0 + tot + ext * 0.6, undefined, { name: 'H' });
+    if (opt.swell) d.leader([[0, -H + s / 2], [ext * 0.6 + tot / 2, -H * 0.4]], '수팽창성 지수재', { color: COLOR.GREEN });
     d.text(0, th * 2.5, '시공이음 상세', { color: COLOR.GREEN, h: th, layer: 'TEXT' });
     return d;
 }
