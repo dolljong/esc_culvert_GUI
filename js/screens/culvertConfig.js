@@ -4,7 +4,7 @@ import store, { clone } from '../core/store.js';
 import { Grid } from '../ui/grid.js';
 import { num, txt, lbl, custom } from '../ui/cells.js';
 import { h, button, alertBox, confirmBox } from '../ui/dom.js';
-import { Drawing, COLOR } from '../cad/drawing.js';
+import { Drawing, COLOR, fmtLen } from '../cad/drawing.js';
 import { CULVERT_TYPES, defaultCulvert, defaultSectionFor, culvertLength, normalizeProject } from '../core/model.js';
 import { drawAlignmentPlan, culvertWidth } from '../draw/planDraw.js';
 import { getHorizontal, offsetPoint } from '../calc/alignment.js';
@@ -113,6 +113,11 @@ export default {
             d.pline([...L, ...R], { color: COLOR.YELLOW, closed: true, layer: 'CULVERT' });
             const q = offsetPoint(hz, (s0 + s1) / 2, off - half);
             d.text(q.x * 1000, q.y * 1000 + d.textHeight * 0.5, c.name, { color: COLOR.YELLOW, h: d.textHeight, rot: q.th * 180 / Math.PI, layer: 'CULVERT' });
+            // 암거 길이 치수선 (우측 외면 바깥, 시점 ~ 종점 Station 거리)
+            if (s1 - s0 > 1e-6) {
+                const a0 = offsetPoint(hz, s0, off + half), a1 = offsetPoint(hz, s1, off + half);
+                d.dimA([a0.x * 1000, a0.y * 1000], [a1.x * 1000, a1.y * 1000], -d.textHeight * 2.5, fmtLen((s1 - s0) * 1000));
+            }
         });
         return d;
     },
