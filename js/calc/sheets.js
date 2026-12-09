@@ -87,7 +87,7 @@ export function defaultCulvertDrawing() {
                 planSection: true, planTop: true, planBottom: true, planMid: true, wallL: true, wallR: true, wallIn: true, planToMid: true, planDim: true,
                 horz: true, shear: true, shapes: true, table: true, summary: true,
             },
-            planMode: 'split', page: 'block', unitM: true,
+            planMode: 'split', page: 'block', unitM: true, acuLayout: false,
             scales: { base: 50, main: 50, std: 50, genSection: 100, bmd: 100, sfd: 100, rail: 30, cut: 30, bracket: 30, anti: 30, median: 30, plan: 50, horz: 50, shear: 50, column: 20 },
             barGap: 800, rowsPerTable: 40,
         },
@@ -181,7 +181,7 @@ export const SETTINGS_UI = {
             },
             { group: '수평/전단 철근', items: [['check', 'show.horz', '수평철근 배근도'], ['check', 'show.shear', '전단철근 배근도']] },
             { group: '철근재료표', items: [['check', 'show.shapes', '철근상세'], ['check', 'show.table', '철근재료표'], ['check', 'show.summary', '재료표 총계']] },
-            { group: '출력옵션-페이지', items: [['radio', 'page', 'BLOCK별 출력', 'block'], ['radio', 'page', '동일 BLOCK 통합 출력', 'merge']] },
+            { group: '출력옵션-페이지', items: [['radio', 'page', 'BLOCK별 출력', 'block'], ['radio', 'page', '동일 BLOCK 통합 출력', 'merge'], ['check', 'acuLayout', 'ACulvert 구성 (BMD·SFD·난간벽·노트는 첫 BLOCK 만, 수평·전단 시트 생략)']] },
             { group: '출력옵션', items: [['check', 'unitM', '재료표 길이 m 단위 출력']] },
         ],
         grids: [
@@ -1811,16 +1811,17 @@ export function listSheets(p, opts = {}) {
             const T = () => `${lbl}구조도 (${k++})`;
             const st = getSettings(c, bi);
             const cycs = cyclesOf(st).filter(cy => Ss.show[`c${cy}`] !== false);
+            const first = list === units[0] || !Ss.acuLayout;      // ACulvert: 공통 뷰는 첫 BLOCK 에만
             // (1) 주철근 조립도
             str.push(mkItem('구조도', T(), (m) => composeSheet(p, c, S, m, [
                 Ss.show.genSection ? safe('일반단면도', () => sectionView(p, c, bi, Ss.scales.genSection, '일반단면도')) : null,
                 ...cycs.flatMap(cy => [safe(`주철근 ${cy}C`, () => mainAssemblyView(p, c, bi, cy, Ss)), ...skewZones(c, bi).map(z => safe(`주철근 ${cy}C ${z}`, () => mainAssemblyView(p, c, bi, cy, Ss, z)))]),
-                Ss.show.bmd ? safe('BMD', () => forceView(p, c, bi, 'BMD', Ss.scales.bmd)) : null,
-                Ss.show.sfd ? safe('SFD', () => forceView(p, c, bi, 'SFD', Ss.scales.sfd)) : null,
-                Ss.show.rail ? safe('난간벽', () => railView(c, 'rail', Ss.scales.rail, '난간벽 상세')) : null,
-                Ss.show.cut ? safe('차수벽', () => railView(c, 'cut', Ss.scales.cut, '차수벽 상세')) : null,
+                Ss.show.bmd && first ? safe('BMD', () => forceView(p, c, bi, 'BMD', Ss.scales.bmd)) : null,
+                Ss.show.sfd && first ? safe('SFD', () => forceView(p, c, bi, 'SFD', Ss.scales.sfd)) : null,
+                Ss.show.rail && first ? safe('난간벽', () => railView(c, 'rail', Ss.scales.rail, '난간벽 상세')) : null,
+                Ss.show.cut && first ? safe('차수벽', () => railView(c, 'cut', Ss.scales.cut, '차수벽 상세')) : null,
                 ...(Ss.show.bracket && bi === 0 ? bodyBracketViews(p, c, Ss.scales.bracket || 30, rowsOf) : []),
-                Ss.show.note ? safe('노트', () => notes(p, c, G, 'struct')) : null,
+                Ss.show.note && first ? safe('노트', () => notes(p, c, G, 'struct')) : null,
             ])));
             // (2) 평면 배근도
             const g0 = safe('단면', () => sectionGeom(c, bi));
@@ -1843,7 +1844,7 @@ export function listSheets(p, opts = {}) {
             ]);
             if (SCR.plan && (Ss.show.planTop || Ss.show.planBottom || (Ss.show.planSection && !wallSheet))) str.push(mkItem('구조도', T(), planViews));
             // (3) 수평 / 전단
-            if (Ss.show.horz || Ss.show.shear) str.push(mkItem('구조도', T(), (m) => composeSheet(p, c, S, m, [
+            if ((Ss.show.horz || Ss.show.shear) && !Ss.acuLayout) str.push(mkItem('구조도', T(), (m) => composeSheet(p, c, S, m, [
                 Ss.show.horz ? safe('수평철근', () => horzView(p, c, bi, Ss)) : null,
                 Ss.show.shear ? safe('전단철근', () => shearView(p, c, bi, Ss)) : null,
             ])));
