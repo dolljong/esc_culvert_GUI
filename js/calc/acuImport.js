@@ -291,7 +291,7 @@ export function parseAcuStream(d, version = null) {
     if (!out.checks.length) warnings.push('검토단면의 토피·지하수위를 읽지 못해 지반선에서 자동 계산합니다.');
     // 설계법
     out.method = hasCString(d, LSD_TAG) ? '한계상태설계법' : '강도설계법';
-    if (out.method === '한계상태설계법') warnings.push('원본은 한계상태설계법(KDS 24) 프로젝트라 설계법을 한계상태설계법으로 두었습니다. 노출등급·STM 우각부 검토는 아직 ACulvert 와 다릅니다.');
+    if (out.method === '한계상태설계법') warnings.push('원본은 한계상태설계법(KDS 24) 프로젝트라 설계법을 한계상태설계법으로 두었습니다. 노출등급은 EC4 로 두었고(.acu 위치 미확인), 배근·피복은 아직 읽지 않아 기본값입니다. STM 우각부 검토는 아직 ACulvert 와 다릅니다.');
     return out;
 }
 

@@ -15,6 +15,7 @@ import {
 } from '../calc/design.js';
 import { liveSurcharge, loadCases } from '../calc/loads.js';
 import { checkCondition } from '../calc/loadHelpers.js';
+import { EXPOSURE_CLASSES } from '../calc/exposure.js';
 
 
 const TABS = [
@@ -145,7 +146,11 @@ function envRows(ctx) {
             { g: title, a: '응답변위법 수평토압 적용', cell: off || !rd || uType ? dash() : B(`${key}.eqSoil`), hint: '적용하면 하중정의 ▸ 토압에 지진시 토압 하중이 생성됩니다.' },
         );
     }
-    rows.push({ g: '기타', a: '강재의 부식에 대한 환경조건', cell: S('env.corrosion', CORROSION), hint: 'KCI2003 균열검토의 허용균열폭에 사용' });
+    if (d.env.method === '한계상태설계법') {
+        rows.push({ g: '기타', a: '노출등급 (KDS 24 14 21 표 4.4-2)', cell: S('env.exposure', EXPOSURE_CLASSES), hint: '계산서 노출등급 장: tc,min,dur·최소 fck·설계등급. 수로암거 ACulvert 기본 EC4' });
+        rows.push({ g: '기타', a: '피복 설계편차허용량 Δdev', cell: N('env.coverDev', { dec: 0 }), unit: 'mm', hint: '공칭피복 = tc,min + Δdev' });
+        rows.push({ g: '기타', a: '피복 증감량 합계 (Δγ − Δst − Δadd)', cell: N('env.coverAdd', { dec: 0 }), unit: 'mm', hint: 'tc,min,dur 에 더하는 값 (요철·방수·초과강도 등)' });
+    } else rows.push({ g: '기타', a: '강재의 부식에 대한 환경조건', cell: S('env.corrosion', CORROSION), hint: 'KCI2003 균열검토의 허용균열폭에 사용' });
     return rows;
 }
 

@@ -25,6 +25,7 @@ import { flexureLsd, requiredAsLsd, pmCheckLsd, shearLsd, serviceLsd } from './r
 import { mainBarLayout, steelAt, barArea, barD, memberThickness, hText, fyOfCat } from './rebar.js';
 import { horzLayout, horzAsAt, getHorzSet } from './rebarHorz.js';
 import { horzCheck } from './rebarCheck.js';
+import { exposureCheck, TC_DUR_HEAD, GRADE_LIMIT } from './exposure.js';
 import { buoyancyCheck, bearingCheck } from './buoyancy.js';
 import { pileSprings, pileCheck } from './pileFound.js';
 import { getChecks, checkCondition, sectionName } from './loadHelpers.js';
@@ -48,6 +49,7 @@ import { drawingToSvg } from '../draw/svgExport.js';
 export const CHAPTERS = [
     { id: 'summary', title: '해석 및 설계 요약', perCheck: true },
     { id: 'design', title: '설계조건', perCheck: false },
+    { id: 'exposure', title: '노출등급', perCheck: true, lsdOnly: true },
     { id: 'section', title: '단면형상', perCheck: true },
     { id: 'loads', title: '하중산정', perCheck: true },
     { id: 'combos', title: '하중조합', perCheck: true },
@@ -1365,7 +1367,37 @@ function chApproach(rep, doc) {
     });
 }
 
-const BUILDERS = { summary: chSummary, joint: chJoint, approach: chApproach, design: chDesign, section: chSection, loads: chLoads, combos: chCombos, analysis: chAnalysis, members: chMembers, service: chService, buoy: chBuoy, found: chFound, horz: chHorz, girder: chGirder };
+// ── 노출등급 (한계상태설계법, L-7) ─────────────────────────────────
+
+function chExposure(rep, doc, x) {
+    const ex = exposureCheck(rep.p, rep.c, x.bi);
+    const R = ex.rows;
+    doc.h2('환경 조건에 따른 노출등급 [KDS 24 14 21 표 4.4-2]');
+    doc.table([['부재', '부식 (탄산화)', '염화물', '해수 염화물', '동결/융해', '화학적 침투', '결정 노출등급']],
+        R.map(r => [r.name, /^EC/.test(r.cls) ? r.cls : '-', /^ED/.test(r.cls) ? r.cls : '-', /^ES/.test(r.cls) ? r.cls : '-', '-', '-', r.cls]));
+    doc.note('노출등급은 각 노출등급 중 내구성에 대한 피복규정이 가장 두꺼운 등급으로 적용 (설계조건 ▸ 노출등급).');
+    doc.h2('철근의 내구성을 고려한 최소피복두께 tc,min,dur [KDS 24 14 21 표 4.4-4]');
+    doc.table([['피복 등급', ...TC_DUR_HEAD.map(t => t[0])]], [['철근', ...TC_DUR_HEAD.map(t => f0(t[1]))], ['프리스트레싱강재', ...TC_DUR_HEAD.map(t => f0(t[2]))]]);
+    doc.h2('노출등급에 따른 최소 콘크리트 강도 [KDS 24 14 21 표 4.4-1]');
+    doc.table([['부재', '노출등급', '최소 강도 (MPa)', '적용 강도 (MPa)', '판정']], R.map(r => [r.name, r.cls, f0(r.fckMin), f0(r.fck), OK(r.okFck)]));
+    doc.h2('콘크리트 최소피복두께 tc,min [KDS 24 14 21 4.4.4.2]');
+    doc.table([['부재', '부착 tc,min,b', '환경 tc,min,dur+Δ', 'tc,min', '편차허용 Δdev', '공칭 피복', '설계 피복', '적용 피복', '판정']],
+        R.map(r => [r.name, f0(r.bond), f0(r.dur + r.add), f0(r.tcMin), f0(r.dev), f0(r.nominal), f1(r.design), f0(r.applied), OK(r.ok)]));
+    doc.note('tc,min = max{tc,min,b; tc,min,dur + Δtc,dur,γ − Δtc,dur,st − Δtc,dur,add; 10 mm}, 공칭피복 = tc,min + Δdev');
+    doc.note('설계 피복 = 적용 피복 (주철근 도심) − 주철근 직경/2 − 배력철근 직경 (배력철근을 바깥으로 보는 ACulvert 방식, 안전측). tc,min,b = 주철근 직경.');
+    doc.h2('노출 환경에 따라 요구되는 최소 설계등급 [KDS 24 14 21 표 4.2-1]');
+    doc.table([['노출 환경', '포스트텐션', '프리텐션', '비부착 프리스트레싱', '철근콘크리트']], [
+        ['건조 또는 영구적 수중 환경 (EC1)', 'D', 'D', 'E', 'E'],
+        ['부식성 환경 (EC2, EC3, EC4)', 'C', 'C', 'E', 'E'],
+        ['고부식성 환경 (ED1~3, ES1~3)', 'C', 'B', 'E', 'E'],
+    ]);
+    doc.h2('설계등급에 따른 사용 한계값 [KDS 24 14 21 표 4.2-2]');
+    doc.table([['설계등급', '영(0)응력 한계상태', '균열폭 한계상태', '표면 한계 균열폭 (mm)']], Object.entries(GRADE_LIMIT).map(([k, v]) => [k, v.zero, v.crack, v.wk == null ? '-' : f1(v.wk)]));
+    doc.h2('균열폭 검토를 위한 설계등급 및 표면 한계 균열폭');
+    doc.table([['부재', '설계등급', '영(0)응력 한계상태', '균열폭 한계상태', '표면 한계 균열폭 (mm)']], R.map(r => [r.name, r.grade, r.zero, r.crack, r.wk == null ? '-' : f1(r.wk)]));
+}
+
+const BUILDERS = { exposure: chExposure, summary: chSummary, joint: chJoint, approach: chApproach, design: chDesign, section: chSection, loads: chLoads, combos: chCombos, analysis: chAnalysis, members: chMembers, service: chService, buoy: chBuoy, found: chFound, horz: chHorz, girder: chGirder };
 
 // ── 메인 ─────────────────────────────────────────────────────────────
 
@@ -1374,7 +1406,7 @@ export function buildReport(p, c, opts = {}) {
     const ch = getChecks(p, c);
     const checks = (o.checks && o.checks.length ? o.checks : [0]).filter(k => k >= 0 && k < ch.rows.length);
     if (!checks.length) checks.push(0);
-    const sel = (o.chapters && o.chapters.length ? CHAPTERS.filter(x => o.chapters.includes(x.id)) : CHAPTERS).filter(x => (x.id !== 'girder' || hasColumns(c)) && (x.id !== 'approach' || hasApproach(c)));
+    const sel = (o.chapters && o.chapters.length ? CHAPTERS.filter(x => o.chapters.includes(x.id)) : CHAPTERS).filter(x => (x.id !== 'girder' || hasColumns(c)) && (x.id !== 'approach' || hasApproach(c)) && (!x.lsdOnly || isLsd(getDesign(p))));
     const rep = { p, c, d: getDesign(p), opts: o, figures: [], cache: new Map(), g0cells: 0 };
     try { rep.g0cells = sectionGeom(c, 0).cells.length; } catch { rep.g0cells = 0; }
     const chapters = [];
