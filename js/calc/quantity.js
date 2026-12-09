@@ -40,6 +40,7 @@ const m = (mm) => f3(mm / K);
 
 export const DOWEL_RULES = ['INT(L/ctc)+1', 'ROUNDUP(L/ctc)'];
 export const SPACER_RULES = ['벽체/슬래브', '수직/수평'];
+export const NONWOVEN_RULES = ['감싸기', 'Drain Board 면적'];
 export const BASIS = ['일반수량 산출기준', '실적수량 산출기준'];
 export const REBAR_MODES = ['철근직경별로 구분하여 집계', '가공조립별로 구분하여 집계'];
 export const ASSEMBLY = ['보통', '복잡', '매우복잡'];
@@ -98,7 +99,12 @@ export function defaultQuantityOptions() {
             shoreHaunch: false,         // 동바리 헌치 공제 (ACulvert 2025: 내공 단면적 x L, 부체#3 은 공제 안 함)
             jointFormOnce: false,       // 신축이음 마구리 거푸집 한 번만 (이음부 1 + 시점·종점, ACulvert)
             dowelRule: 'INT(L/ctc)+1',  // 다웰바 개수 'INT(L/ctc)+1' | 'ROUNDUP(L/ctc)' (ACulvert 수로암거)
-            spacerRule: '벽체/슬래브',   // 스페이서 구분 '벽체/슬래브' | '수직/수평' (ACulvert 수로암거)   // 신구접합(기존 암거와 연결) 개소·스티로폼 두께·시트방수 규격·폭(mm)
+            spacerRule: '벽체/슬래브',   // 스페이서 구분 '벽체/슬래브' | '수직/수평' (ACulvert 수로암거)
+            wingPattern: false,         // 옹벽식 날개벽 전면 앞성토 위쪽 무늬거푸집 (ACulvert 수로암거)
+            wingFill: 1000,             // 옹벽식 날개벽 앞성토 높이 (기초 하면부터, mm)
+            patternAdd: 0.03,           // 무늬거푸집 면적당 콘크리트 추가 (m³/m², 3cm)
+            nonwovenRule: '감싸기',      // 부직포 '감싸기' ((h x 2 + 0.1) x L) | 'Drain Board 면적'
+            apronInBody: false,         // 유출입부 접속저판을 본체 철근콘크리트(구체 규격)에 포함 (ACulvert 수로암거)   // 신구접합(기존 암거와 연결) 개소·스티로폼 두께·시트방수 규격·폭(mm)
             assembly: { body: '복잡', approach: '복잡', wall: '복잡', wing: '복잡' },
             agg: { base: 25, body: 25, approach: 25, lean: 40, mass: 40, cip: 25 },
             slump: { base: 15, body: 15, approach: 15, lean: 8, mass: 15, cip: 15 },
@@ -441,7 +447,8 @@ function bodyGeneral(ctx, bi) {
             }
             if (sd.apron) {
                 const T = n0(e.apron.T), L1 = n0(e.apron.L1), L2 = n0(e.apron.L2);
-                apronConc += S.add(cBase, `(유출입부접속저판-${nm})`, `${m(Wl)} x (${m(L1)} + ${m(L2)}) / 2 x ${m(T)}`);
+                const ap = S.add(o.general.apronInBody ? cBody : cBase, `(유출입부접속저판-${nm})`, `${m(Wl)} x (${m(L1)} + ${m(L2)}) / 2 x ${m(T)}`);
+                if (o.general.apronInBody) reinf.push(ap); else apronConc += ap;
                 formLines.push(['apron', `(유출입부접속저판-${nm})`, `${m(T)} x (${m(Wl)} + ${m(L1)} + ${m(L2)})`]);
             }
         }
@@ -724,7 +731,16 @@ function wingGeneral(ctx, w) {
         if (it.form) {
             const stemF = (s) => Math.hypot(s.stem.xb1 - s.stem.xt1, s.WH - s.BB1);
             const stemB = (s) => Math.hypot(s.stem.xb0 - s.stem.xt0, s.WH - s.BF1);
-            S.add(F('wallFront'), '(벽체 전면)', `${avg(stemF(s0), stemF(s1))} x ${Lm}`);
+            const G = o.general;
+            if (G.wingPattern) {
+                // 앞성토 위쪽 = 무늬거푸집, 아래쪽 = 일반 (경사 길이 비례)
+                const fill = n0(G.wingFill);
+                const up = (s) => { const h = s.WH - s.BB1; const hu = Math.max(0, Math.min(h, s.WH - fill)); return h > 0 ? stemF(s) * hu / h : 0; };
+                const pv = S.add({ group: '거푸집', spec: '무늬거푸집', sub: band(hmax), unit: 'm²' }, '(벽체 전면 - 앞성토 위)', `${avg(up(s0), up(s1))} x ${Lm}`);
+                const lo = (s) => stemF(s) - up(s);
+                if (lo(s0) + lo(s1) > 1) S.add(F('wallFront'), '(벽체 전면 - 앞성토 아래)', `${avg(lo(s0), lo(s1))} x ${Lm}`);
+                if (it.concrete && n0(G.patternAdd) > 0 && pv > 0) conc.push(S.add(cBody, '(무늬거푸집 추가)', `${f3(pv)} x ${f3(n0(G.patternAdd))}`));
+            } else S.add(F('wallFront'), '(벽체 전면)', `${avg(stemF(s0), stemF(s1))} x ${Lm}`);
             S.add(F('wallBack'), '(벽체 배면)', `${avg(stemB(s0), stemB(s1))} x ${Lm}`);
             S.add(F('wallFoot'), '(저판 앞굽 + 뒷굽)', `(${avg(s0.BB2, s1.BB2)} + ${avg(s0.BF2, s1.BF2)}) x ${Lm}`);
             if (s0.key) S.add(F('wallKey'), '(전단키)', `${m(n0(rows[0].key.T))} x ${Lm} x 2`);
@@ -736,6 +752,11 @@ function wingGeneral(ctx, w) {
             const fq = S.items.filter(x => x.group === '거푸집').reduce((a, x) => a + x.caps.filter(cp => cp.cap !== '(버림콘크리트)').reduce((q, cp) => q + cp.lines.reduce((r, ln) => r + ln.value, 0), 0), 0);
             S.add({ group: '스페이서', spec: '벽체용', unit: 'm²' }, '(거푸집 수량과 동일, 버림 제외)', f3(fq));
             S.add({ group: '스페이서', spec: '슬래브 및 기초용', unit: 'm²' }, '(저판)', `${avg(s0.W, s1.W)} x ${Lm}`);
+        }
+        // 비계 (전면 노출부: 앞성토 위 + 버림 두께, ACulvert '(3.1 + 2.1) / 2 x L')
+        if (it.scaffold) {
+            const ex = (s, r) => Math.max(0, s.WH - n0(o.general.wingFill) + n0(r.IH));
+            S.add({ group: '비계', spec: `${o.general.scaffold}비계`, unit: 'm²' }, '(전면)', `${avg(ex(s0, rows[0]), ex(s1, rows[1] || rows[0]))} x ${Lm}`);
         }
         // 벽체-저판 시공이음 (벽체 하단 두께 × 연장)
         const tJ = (s) => s.stem.xb1 - s.stem.xb0;
@@ -762,7 +783,8 @@ function wingGeneral(ctx, w) {
             };
             const h0 = hB(s0), h1 = hB(s1);
             if (h0 + h1 > 0) {
-                if (it.nonwoven) S.add({ group: '부직포', spec: '300 x 300mm', unit: 'm²' }, '(Drain Board 감싸기)', `{(${m(h0)} + ${m(h1)}) / 2 x 2 + 0.1} x ${Lm}`);
+                if (it.nonwoven && o.general.nonwovenRule === NONWOVEN_RULES[1]) S.add({ group: '부직포', spec: '300 x 300mm', unit: 'm²' }, '(Drain Board 면적)', `(${m(h0)} + ${m(h1)}) / 2 x ${Lm}`);
+                else if (it.nonwoven) S.add({ group: '부직포', spec: '300 x 300mm', unit: 'm²' }, '(Drain Board 감싸기)', `{(${m(h0)} + ${m(h1)}) / 2 x 2 + 0.1} x ${Lm}`);
                 if (it.drainBoard !== false) S.add({ group: 'Drain Board', unit: 'm²' }, '(배면)', `(${m(h0)} + ${m(h1)}) / 2 x ${Lm}`);
             } else if (it.nonwoven) S.add({ group: '부직포', spec: '300 x 300mm', unit: 'EA' }, '(배수공)', String(n));
         }

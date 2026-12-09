@@ -13,7 +13,7 @@ import { Grid } from '../ui/grid.js';
 import { custom, lbl } from '../ui/cells.js';
 import {
     quantities, quantitiesAll, quantityToExcelXml, getQuantityOptions, defaultQuantityOptions,
-    BASIS, REBAR_MODES, DOWEL_RULES, SPACER_RULES, ASSEMBLY, FORM_TYPES, FORM_PARTS, OUTPUT_ITEMS, CONC_PARTS,
+    BASIS, REBAR_MODES, DOWEL_RULES, SPACER_RULES, NONWOVEN_RULES, ASSEMBLY, FORM_TYPES, FORM_PARTS, OUTPUT_ITEMS, CONC_PARTS,
 } from '../calc/quantity.js';
 import { quantityFigure, quantityFigures, quantityFiguresDrawing } from '../draw/quantityDraw.js';
 import { drawingToSvg } from '../draw/svgExport.js';
@@ -267,6 +267,11 @@ export function optionsDialog(ctx) {
                 ['동바리 헌치 공제', yes('shoreHaunch', '공제 (내공 단면적, 해제 시 B x H)', 'ACulvert 2025 수로암거는 헌치를 공제하고, 부체#3 은 공제하지 않습니다.')],
                 ['신축이음 마구리 거푸집', yes('jointFormOnce', '한 번만 (해제 시 블록마다 양단)', '신축이음부 양쪽 블록이 마구리를 모두 세지 않도록 합니다 (ACulvert).')],
                 ['다웰바 개수', { cells: [custom('select', () => G.dowelRule || DOWEL_RULES[0], set(v => { G.dowelRule = v; }), { options: DOWEL_RULES, hint: 'INT(L/ctc)+1: 양 끝 포함, ROUNDUP(L/ctc): ACulvert 수로암거' }), unit('')] }],
+                ['날개벽 무늬거푸집', yes('wingPattern', '옹벽식 전면 앞성토 위 무늬거푸집', 'ACulvert 수로암거: 벽체 전면 앞성토 위쪽에 무늬거푸집, 콘크리트에 면적 x 0.03 m³ 추가')],
+                ['날개벽 앞성토 높이', { cells: [custom('num', () => G.wingFill, set(v => { G.wingFill = +v || 0; }), { dec: 0, hint: '옹벽식 날개벽 기초 하면부터 앞성토 상단까지 높이. 무늬거푸집·비계 높이에 씁니다.' }), unit('mm')] }],
+                ['무늬 콘크리트 추가', { cells: [custom('num', () => G.patternAdd, set(v => { G.patternAdd = +v || 0; }), { dec: 3, hint: '무늬거푸집 면적당 콘크리트 추가량 (m³/m²)' }), unit('m³/m²')] }],
+                ['부직포 수량', { cells: [custom('select', () => G.nonwovenRule || NONWOVEN_RULES[0], set(v => { G.nonwovenRule = v; }), { options: NONWOVEN_RULES, hint: '감싸기: (h x 2 + 0.1) x L, Drain Board 면적: ACulvert 수로암거' }), unit('')] }],
+                ['유출입부 접속저판', yes('apronInBody', '본체 철근콘크리트에 포함', 'ACulvert 수로암거: 유출입부 접속저판을 구체 콘크리트 규격으로 셉니다.')],
                 ['스페이서 구분', { cells: [custom('select', () => G.spacerRule || SPACER_RULES[0], set(v => { G.spacerRule = v; }), { options: SPACER_RULES, hint: '수직/수평: 벽체·헌치 면 / 슬래브 하면 + 저면 (ACulvert 수로암거)' }), unit('')] }],
             ];
             rules.forEach(([t, r], i) => rows.push({ head: i === 0 ? [{ t: '수량 규칙', rs: rules.length }, { t }] : [{ t }], cells: r.cells }));
