@@ -95,8 +95,11 @@ export function buildModel(c, bi = 0, opts = {}) {
             if (!groups[id]) continue;
             const ns = [...new Set(groups[id].flatMap(m => [members[m].i, members[m].j]))].sort((a, b) => nodes[a].y - nodes[b].y);
             ns.forEach((n, k) => {
-                const yL = k > 0 ? (nodes[ns[k - 1]].y + nodes[n].y) / 2 : nodes[n].y;
-                const yU = k < ns.length - 1 ? (nodes[ns[k + 1]].y + nodes[n].y) / 2 : nodes[n].y;
+                // 상부 우각부 절점: 전 주면 스프링(topSpring) 모델이면 상부슬래브 두께 절반(구체 상면)까지 지배 — ACulvert INPUT Kh × (요소/2 + t/2) (L-13).
+                // 하부 절점까지 늘리면 STA577 극단 하부 우각부·측벽 중앙이 더 벌어져 상부만 적용
+                const eB = 0, eT = opts.topSpring ? (fm.g.UT || 0) / 2000 : 0;
+                const yL = k > 0 ? (nodes[ns[k - 1]].y + nodes[n].y) / 2 : nodes[n].y - eB;
+                const yU = k < ns.length - 1 ? (nodes[ns[k + 1]].y + nodes[n].y) / 2 : nodes[n].y + eT;
                 springs.push({ node: n, dir: 'x', k: opts.wallKh * (yU - yL), wall: id });
                 // 측벽 전단스프링 Kss = λ·Kh (연직)
                 if (opts.shearLambda) springs.push({ node: n, dir: 'y', k: opts.shearLambda * opts.wallKh * (yU - yL), wall: id, shear: true });
