@@ -149,4 +149,23 @@ if (fs.existsSync(a371)) {
     chk(tt.filter(t => t === '성토 1:1.5').length === 4 && tt.some(t => /부직포/.test(t)), '단면 성토 경사 1:1.5·부직포');
     chk(tt.includes('상세 A (배수파이프 · DRAIN BOARD)') && tt.includes('DRAIN BOARD (T=20mm)') && tt.some(t => /^PVC Φ100/.test(t)), '상세 A (DRAIN BOARD)');
 }
+// P3-8: 시트 대표 축척 하나, 설정 축척 고정 (넘쳐도 축척을 키우지 않음)
+{
+    const p = M.normalizeProject(M.exampleProject());
+    store.replace(p);
+    const all = SH.flatSheets(SH.listSheets(store.project));
+    const g1 = all.find(x => /일반도\(1\)/.test(x.title)).build(), s1 = all.find(x => /BLOCK1 구조도 \(1\)/.test(x.title)).build();
+    const scTxt = (d) => d.entities.filter(e => e.type === 'text' && e.layer === 'FRAME-TEXT' && /^S=1:|^NONE$/.test(e.str)).map(e => e.str);
+    chk(g1.sheetScale === 100 && s1.sheetScale === 50 && scTxt(s1).includes('S=1:50') && !scTxt(s1).some(t => /,/.test(t)), `대표 축척 일반도(1) 1:${g1.sheetScale}, 구조도(1) 1:${s1.sheetScale} (표제란 ${scTxt(s1).join(' ')})`);
+    const titles = (d) => d.entities.filter(e => e.type === 'text' && /^S=1:\d+$/.test(e.str) && e.layer !== 'FRAME-TEXT').map(e => +e.str.slice(4));
+    const p2 = M.normalizeProject(M.exampleProject());
+    p2.output = { drawing: { general: { size: 'A3' } } };
+    store.replace(p2);
+    const a3 = SH.flatSheets(SH.listSheets(store.project)).find(x => /일반도\(1\)/.test(x.title)).build();
+    const p3 = M.normalizeProject(M.exampleProject());
+    p3.output = { drawing: { general: { size: 'A3', fixScale: false } } };
+    store.replace(p3);
+    const a3f = SH.flatSheets(SH.listSheets(store.project)).find(x => /일반도\(1\)/.test(x.title)).build();
+    chk(titles(a3).includes(100) && Math.max(...titles(a3f)) > 100, `A3: 고정 ${[...new Set(titles(a3))].join(',')}${a3.overflow ? ' (넘침 표시)' : ''} / 해제 ${[...new Set(titles(a3f))].join(',')}`);
+}
 console.log(`${n}건 중 실패 ${fail}`);

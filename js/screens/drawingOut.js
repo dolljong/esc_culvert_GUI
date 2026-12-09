@@ -428,6 +428,7 @@ export default {
             h('div', {}, `구조물 : ${(ctx.p.culverts[it.ci] || {}).name || ''} / ${it.category}`),
             h('div', {}, `도면번호 : ${it.number}`),
             h('div', {}, `용지 : ${S.general.size}, 대표 축척 1:${d && d.sheetScale ? d.sheetScale : '-'}`),
+            d && d.overflow ? h('div', { style: { color: '#c00' } }, '뷰가 도곽을 넘칩니다 — 용지를 키우거나 뷰 축척을 조정하십시오 (도면 일반 ▸ 설정 축척 고정)') : null,
             h('div', {}, `개체 수 : ${d ? d.entities.length.toLocaleString() : 0}`),
             h('div', { style: { color: '#555', marginTop: '4px' } }, '확인창: 휠 = 확대/축소, 드래그 = 이동, 더블클릭 = 전체 보기'),
         ] : []);

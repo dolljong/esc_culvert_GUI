@@ -64,6 +64,7 @@ const PAPER_TH = 2.5;          // 기본 문자 높이 (용지 mm)
 export function defaultGeneralSettings() {
     return {
         tableShadow: false, titleShadow: false, noBlock: false,
+        fixScale: true,            // 설정 축척 고정: 도곽에 넘쳐도 뷰 축척을 키우지 않는다 (P3-8)
         el: 'EL. ', fc: '콘크리트 강도',
         dgk: 'KHCBLKA1-A.dgk', xref: '', prefix: '', size: 'A1',
         serial: '전체',             // 도면 연번: '전체' | '암거별' | '분류별' (암거 안에서 일반도·구조도·기타구조도 따로)
@@ -132,7 +133,7 @@ export const SETTINGS_UI = {
     general: {
         title: '도면 일반', perCulvert: false,
         tree: [
-            { group: '도면 출력', items: [['check', 'tableShadow', '테이블 테두리 입체 표현'], ['check', 'titleShadow', '중제목 박스 입체 표현'], ['check', 'noBlock', 'HCAD Block 사용 안함']] },
+            { group: '도면 출력', items: [['check', 'tableShadow', '테이블 테두리 입체 표현'], ['check', 'titleShadow', '중제목 박스 입체 표현'], ['check', 'noBlock', 'HCAD Block 사용 안함'], ['check', 'fixScale', '설정 축척 고정 (넘쳐도 축척을 키우지 않음)']] },
             { group: 'Elevation 표기 방법', items: [['radio', 'el', 'EL. 15.000', 'EL. '], ['radio', 'el', 'EL.:15.000', 'EL.:'], ['radio', 'el', 'EL.=15.000', 'EL.=']] },
             { group: '콘크리트강도 표기 방법', items: [['radio', 'fc', '콘크리트 강도', '콘크리트 강도'], ['radio', 'fc', '굵은 골재 최대치수', '굵은 골재 최대치수']] },
         ],
@@ -351,7 +352,7 @@ function packViews(sheet, area, views, G) {
         const items = views.map(v => ({ v, ...measure(v) })).filter(i => i.w > 0);
         placed = tryLayout(items, area, gap, 'rows') || tryLayout(items, area, gap, 'cols');
         if (placed) break;
-        const scalable = views.filter(v => !v.fixed);
+        const scalable = G && G.fixScale !== false ? [] : views.filter(v => !v.fixed);
         if (!scalable.length) break;
         // 가장 큰 축척 비율로 넘치는 만큼 키운다
         for (const v of scalable) { v.scale = nextScale(v.scale); v._bb = null; }
@@ -366,6 +367,7 @@ function packViews(sheet, area, views, G) {
             placed.push({ ...it, x, yTop: y });
             x += it.w + gap; rowH = Math.max(rowH, it.h);
         }
+        placed.overflow = true;
     }
     for (const it of placed) {
         const v = it.v;
@@ -395,6 +397,18 @@ function today() {
     return `${String(t.getFullYear()).slice(2)}/${String(t.getMonth() + 1).padStart(2, '0')}/${String(t.getDate()).padStart(2, '0')}`;
 }
 
+/** 시트 대표 축척: 축척별 뷰 용지 면적 합이 가장 큰 축척 (같으면 작은 축척) */
+export function sheetRepScale(placed) {
+    const area = new Map();
+    for (const it of placed || []) {
+        if (!it.v || it.v.fixed) continue;
+        area.set(it.v.scale, (area.get(it.v.scale) || 0) + (it.w || 0) * (it.h || 0));
+    }
+    let best = 0, bestA = -1;
+    for (const [s, a] of area) if (a > bestA + 1e-6 || (Math.abs(a - bestA) <= 1e-6 && s > best)) { best = s; bestA = a; }
+    return best;
+}
+
 /** 시트 하나 구성 */
 function composeSheet(p, c, S, meta, views) {
     const G = S.general;
@@ -408,9 +422,9 @@ function composeSheet(p, c, S, meta, views) {
         fileName: meta.fileName || '', scaleText: '',
     });
     const placed = packViews(d, fr.area, vs, G);
-    const used = [...new Set(placed.filter(i => !i.v.fixed).map(i => i.v.scale))].sort((a, b) => a - b);
-    // 축척 칸 (표제란) 다시 쓰기: 대표 축척
-    const sc = used.length ? (used.length === 1 ? `S=1:${used[0]}` : `S=1:${used[0]}, 1:${used[used.length - 1]}`) : 'NONE';
+    const rep = sheetRepScale(placed);
+    // 축척 칸 (표제란) 다시 쓰기: 시트 대표 축척 하나 (용지 면적이 가장 큰 뷰들의 축척, ACulvert 도곽 ×축척)
+    const sc = rep ? `S=1:${rep}` : 'NONE';
     if (!(G.fields && (G.fields.hScale || G.fields.vScale))) {
         // drawSheetFrame 은 scaleText 가 비면 칸을 비워둔다 → 축척 칸 위치에 직접 기입
         const P = fr.W, X0 = 15, sx = (P - 30) / 811;
@@ -418,7 +432,9 @@ function composeSheet(p, c, S, meta, views) {
     }
     if (!vs.length) d.text(fr.area.x + fr.area.w / 2, fr.area.y + fr.area.h / 2, '출력할 도면 객체가 없습니다 (도면 환경 설정 확인)', { color: 8, h: 6, valign: 'middle', layer: 'TEXT' });
     finalize(d, G);
-    d.sheetScale = used[0] || scales[0] || 1;
+    d.sheetScale = rep || scales[0] || 1;
+    d.overflow = !!placed.overflow;
+    if (d.overflow) console.warn(`[sheets] ${meta.title}: 뷰가 도곽을 넘칩니다 (설정 축척 고정)`);
     d.sheetSize = { w: fr.W, h: fr.H };
     d.title = meta.title;
     return d;
