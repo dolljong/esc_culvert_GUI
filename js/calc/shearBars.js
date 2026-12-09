@@ -14,7 +14,7 @@ import {
     getSettings, faceLine, pointAt, mainMembers, memberThickness, coverOf, barD, barArea, devLength, lapLength, materials,
     getMainFace, spansOf,
 } from './rebar.js';
-import { defaultHorzFace } from './rebarHorz.js';
+import { defaultHorzFace, getHorzSet, horzDia } from './rebarHorz.js';
 import { planSpacing, blockFrame, planCover } from './rebarPlan.js';
 import { shear as rcShear } from './rcDesign.js';
 
@@ -100,7 +100,9 @@ export function shearDims(p, type, o) {
         case '캡형(정착장)': dims = { A: Aw, B: Bout, C: devLength(p, o.dia, {}) }; break;
         case '겹침형': dims = { A: Aw, B: Bout, C: lapLength(p, o.dia, { cls: 'B' }) }; break;
         case 'ㄷ형': dims = { A: Bout, B: Aw, C: Aw }; break;
-        case '간격재': dims = { A: Math.round(hb - dm - ds), B: 100, C: 100 }; break;
+        // 간격재: 양쪽 철근망의 수평철근 사이에 선다 — 높이 = 주철근 중심거리 − 주철근 − 수평철근 2개 − 간격재 반지름
+        // (부체#3: t 300 → 91, 350 → 141, H16 주철근 · H13 수평철근 · H13 간격재. 수평철근 직경을 모르면 종전 식)
+        case '간격재': dims = { A: o.dh ? Math.floor(hb - dm - 2 * o.dh - ds / 2) : Math.round(hb - dm - ds), B: 100, C: 100 }; break;
         case '꺽인ㄷ형': dims = { A: Aw, B: Bout, C: Math.round(Aw / 2) }; break;
         default: dims = { A: Aw, B: Bout, C: 100 };
     }
@@ -130,7 +132,9 @@ export function shearLayout(p, c, bi = 0) {
         const dm = barD(getMainFace(c, bi, 1, 'straight', 1, m.key, fa, g).R[0]);
         const ds = barD(cfg.dia);
         const cA = coverOf(st, m.key, fa, 1), cB = coverOf(st, m.key, fb, 1);
-        const sd = shearDims(p, cfg.type, { t, cA, cB, dm, ds, nMain: +cfg.nMain || 4, sp, dia: cfg.dia });
+        const hset = getHorzSet(c, bi);
+        const dh = (barD(horzDia(hset, m.key, fa)) + barD(horzDia(hset, m.key, fb))) / 2;
+        const sd = shearDims(p, cfg.type, { t, cA, cB, dm, ds, dh, nMain: +cfg.nMain || 4, sp, dia: cfg.dia });
         const ties = [];
         for (const s of pos) {
             if (s < Math.max(lineA.s0, lineB.s0) - 1 || s > Math.min(lineA.s1, lineB.s1) + 1) continue;
