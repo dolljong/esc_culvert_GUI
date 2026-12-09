@@ -1,4 +1,4 @@
-// Q-1 여러 암거 총괄 집계표 (quantitiesAll), Q-2 신구접합, Q-3 누락 공종, Q-4 규칙 옵션, Q-5 치환기초: 수로암거 4개소 .acu 를 한 프로젝트로 모아 열·합계·강종표·Excel 확인
+// Q-1 여러 암거 총괄 집계표 (quantitiesAll), Q-2 신구접합, Q-3 누락 공종, Q-4 규칙 옵션, Q-5 치환기초, Q-7 형식: 수로암거 4개소 .acu 를 한 프로젝트로 모아 열·합계·강종표·Excel 확인
 // node tools/acu/q1_test.mjs   (aculvert/ 샘플이 없으면 예제 2개 암거로)
 globalThis.localStorage = globalThis.localStorage || { getItem: () => null, setItem() {}, removeItem() {} };
 import fs from 'fs';
@@ -117,6 +117,38 @@ if (P.culverts.length === 4) {
     const rp = a5.find(it => it.group === '콘크리트' && it.sub === '치환');
     const ok = rp && rp.vals[0] == null && Math.abs(rp.vals[2] - 177) < 177 * 0.01 && Math.abs(rp.vals[3] - 269.3) < 269.3 * 0.01;
     chk(ok, `치환 콘크리트 577 ${rp?.vals[2]?.toFixed(2)} (177), 767 ${rp?.vals[3]?.toFixed(2)} (269.3)`);
+}
+// Q-7 형식: 난간벽·차수벽 별도 열 (371: 콘크리트 1.248, 거푸집 9.84, 스페이서 9.36), ACulvert 이름·0 행
+if (P.culverts.length === 4) {
+    const p7 = JSON.parse(JSON.stringify(P));
+    p7.output = { quantity: { byCulvert: Object.fromEntries(P.culverts.map((_, i) => [i, { parapetCol: true, acuSummary: true }])) } };
+    // ACulvert 371 난간벽 0.2 x 0.3, 차수벽 0.3 x 0.6 (가져오기에는 난간벽 치수가 없다)
+    const PG = await import(pathToFileURL(path.resolve('js/calc/parapetGeom.js')).href);
+    const pa = JSON.parse(JSON.stringify(PG.getParapet(p7.culverts[1])));
+    for (const e of pa.ends) { e.rail = { ...e.rail, use: true, Wh: 300, Wt1: 200, Wt2: 200 }; e.cut = { ...e.cut, use: true, H: 600, CT1: 300, CT2: 0 }; }
+    p7.culverts[1].parapet = pa;
+    store.replace(M.normalizeProject(p7));
+    const r7 = Q.quantities(store.project, { ci: 1 });
+    const t7 = r7.sheet('g-total');
+    const k = t7.cols.indexOf('난간벽');
+    const v = (g, sp) => t7.items.filter(it => it.group === g && (!sp || it.spec === sp)).reduce((a, it) => a + (it.vals[k] || 0), 0);
+    chk(k === 1 && t7.cols[0] === '암거', `열 ${t7.cols.join(' / ')}`);
+    chk(Math.abs(v('콘크리트') - 1.248) < 1e-3 && Math.abs(v('거푸집') - (9.84 + 0.48)) < 1e-3 && Math.abs(v('스페이서') - 9.36) < 1e-3,
+        `난간벽 열 콘크리트 ${v('콘크리트').toFixed(3)} (1.248), 거푸집 ${v('거푸집').toFixed(3)} (9.84 + 마구리 0.48: ACulvert 는 양끝 합쳐 2개), 스페이서 ${v('스페이서').toFixed(3)} (9.36)`);
+    const p7b = JSON.parse(JSON.stringify(p7)); p7b.output = {};
+    store.replace(M.normalizeProject(p7b));
+    const base = Q.quantities(store.project, { ci: 1 }).sheet('g-total');
+    store.replace(M.normalizeProject(p7));
+    const sumAll = (sh, g) => sh.items.filter(it => it.group === g).reduce((a, it) => a + it.total, 0);
+    chk(['콘크리트', '거푸집'].every(g => Math.abs(sumAll(t7, g) - sumAll(base, g)) < 1e-6), '난간벽 분리 전후 합계 같음 (콘크리트·거푸집)');
+    const names = t7.items.map(it => it.group);
+    chk(names.includes('스치로폴') && names.includes('수팽창 지수제') && !names.includes('스티로폼') && t7.items.some(it => it.group === '철근 가공조립' && it.spec === '보통' && it.total === 0),
+        'ACulvert 이름 (스치로폴, 수팽창 지수제) + 0 행 (철근 가공조립 보통)');
+    const sty = t7.items.filter(it => it.group === '스치로폴').map(it => it.spec).join(', ');
+    chk(/T=20mm/.test(sty) && /T=10mm/.test(sty), `스치로폴 ${sty}`);
+    Q.quantityToExcelXml(r7);
+    const all7 = Q.quantitiesAll(store.project);
+    chk(all7.sheet('m-general').items.some(it => it.group === '스치로폴'), '총괄 집계도 ACulvert 이름');
 }
 console.log(`${n}건 중 실패 ${fail}`);
 process.exit(fail ? 1 : 0);

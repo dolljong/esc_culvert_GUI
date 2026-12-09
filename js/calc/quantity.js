@@ -90,12 +90,14 @@ export function defaultQuantityOptions() {
         refBasis: true,                 // 엑셀: 산출근거 셀 참조
         rebarWaste: true,               // 철근 할증율 적용
         wallInTotal: false,             // 옹벽수량을 총괄집계표에 합산
+        parapetCol: false,              // 난간벽·차수벽을 총괄집계표 별도 열로 (ACulvert '난간벽' 열)
+        acuSummary: false,              // 총괄집계표 ACulvert 형식: 공종 이름(스치로폴 등), 0 인 공종도 행 고정
         earthEnds: '양단',              // 토공 터파기 끝단(암거 시·종점) 경사부: '양단' | '시점만'(ACulvert 성과품) | '없음'
         items: Object.fromEntries(OUTPUT_ITEMS.map(([k, , v]) => [k, v])),
         general: {
             shore: '강관', scaffold: '강관', scaffoldDeduct: 500,
             waterstop: '230 x 9.5', sealant: '20 x 25', styro: 20,
-            oldJoint: 0, styroOld: 10, sheetWp: 'T=2mm', sheetWpW: 400,
+            oldJoint: 0, styroOld: 10, sheetWp: 'T=2mm', sheetWpW: 400,   // 신구접합(기존 암거와 연결) 개소·스티로폼 두께·시트방수 규격·폭(mm)
             shoreHaunch: false,         // 동바리 헌치 공제 (ACulvert 2025: 내공 단면적 x L, 부체#3 은 공제 안 함)
             jointFormOnce: false,       // 신축이음 마구리 거푸집 한 번만 (이음부 1 + 시점·종점, ACulvert)
             dowelRule: 'INT(L/ctc)+1',  // 다웰바 개수 'INT(L/ctc)+1' | 'ROUNDUP(L/ctc)' (ACulvert 수로암거)
@@ -104,7 +106,7 @@ export function defaultQuantityOptions() {
             wingFill: 1000,             // 옹벽식 날개벽 앞성토 높이 (기초 하면부터, mm)
             patternAdd: 0.03,           // 무늬거푸집 면적당 콘크리트 추가 (m³/m², 3cm)
             nonwovenRule: '감싸기',      // 부직포 '감싸기' ((h x 2 + 0.1) x L) | 'Drain Board 면적'
-            apronInBody: false,         // 유출입부 접속저판을 본체 철근콘크리트(구체 규격)에 포함 (ACulvert 수로암거)   // 신구접합(기존 암거와 연결) 개소·스티로폼 두께·시트방수 규격·폭(mm)
+            apronInBody: false,         // 유출입부 접속저판을 본체 철근콘크리트(구체 규격)에 포함 (ACulvert 수로암거)
             assembly: { body: '복잡', approach: '복잡', wall: '복잡', wing: '복잡' },
             agg: { base: 25, body: 25, approach: 25, lean: 40, mass: 40, cip: 25 },
             slump: { base: 15, body: 15, approach: 15, lean: 8, mass: 15, cip: 15 },
@@ -177,7 +179,7 @@ export const GROUP_ORDER = [
     '스티로폼', '시트방수', '아스팔트 방수', '표면강화제', '평판재하시험', '보호몰탈', 'PVC Pipe', '부직포', 'Drain Board', '철근', '철근가공,조립',
     '터파기', '되메우기', '유용토', '잔토처리', '가시설', '기초잡석', '잡석채움',
 ];
-const gIdx = (g) => { const i = GROUP_ORDER.indexOf(g); return i < 0 ? 999 : i; };
+const gIdx = (g) => { const k = Object.keys(ACU_NAMES).find(x => ACU_NAMES[x] === g); const i = GROUP_ORDER.indexOf(k || g); return i < 0 ? 999 : i; };
 export const itemKey = (d) => `${d.group}|${d.spec || ''}|${d.sub || ''}|${d.unit || ''}`;
 
 class QSet {
@@ -422,6 +424,9 @@ function bodyGeneral(ctx, bi) {
     if (bi === 0) ends.push(0);
     if (bi === nb - 1) ends.push(1);
     let apronConc = 0;
+    // 난간벽·차수벽: parapetCol 이면 별도 산근(ctx.pp)에 넣는다
+    const PP = o.parapetCol && ctx.pp ? ctx.pp : null;
+    const ppAdd = (def, cap, ex) => { if (PP) ctx.ppConc.push(PP.add(def, cap, ex)); else reinf.push(S.add(def, cap, ex)); };
     if (parapetApplicable(c)) {
         const pr = getParapet(c);
         for (const ei of ends) {
@@ -435,15 +440,16 @@ function bodyGeneral(ctx, bi) {
             if (sd.rail) {
                 const Wh = n0(e.rail.Wh), t1 = n0(e.rail.Wt1), t2 = n0(e.rail.Wt2) || t1;
                 const ex = t1 === t2 ? `(${m(t1)} x ${m(Wh)}) x ${m(Wl)}` : `{(${m(t1)} + ${m(t2)}) / 2 x ${m(Wh)}} x ${m(Wl)}`;
-                reinf.push(S.add(cBody, `(난간벽-${nm})`, ex));
+                ppAdd(cBody, `(난간벽-${nm})`, ex);
                 formLines.push(['rail', `(난간벽-${nm})`, `${m(Wh)} x ${m(Wl)} x 2`]);
                 formLines.push(['rail', `(난간벽-${nm} 마구리)`, `{(${m(t1)} + ${m(t2)}) / 2 x ${m(Wh)}} x 2`]);
             }
             if (sd.cut) {
                 const H = n0(e.cut.H), c1 = n0(e.cut.CT1), c2 = n0(e.cut.CT2);
                 const ex = c2 > 0 ? `{(${m(c1)} + ${m(c1 + c2)}) / 2 x ${m(H)}} x ${m(Wl)}` : `(${m(H)} x ${m(c1)}) x ${m(Wl)}`;
-                reinf.push(S.add(cBody, `(차수벽-${nm})`, ex));
+                ppAdd(cBody, `(차수벽-${nm})`, ex);
                 formLines.push(['cut', `(차수벽-${nm})`, `${m(H)} x ${m(Wl)} x 2`]);
+                formLines.push(['cut', `(차수벽-${nm} 마구리)`, c2 > 0 ? `{(${m(c1)} + ${m(c1 + c2)}) / 2 x ${m(H)}} x 2` : `(${m(c1)} x ${m(H)}) x 2`]);
             }
             if (sd.apron) {
                 const T = n0(e.apron.T), L1 = n0(e.apron.L1), L2 = n0(e.apron.L2);
@@ -550,7 +556,15 @@ function bodyGeneral(ctx, bi) {
             const ex = once ? (Math.abs(sn1 - 1) < 1e-9 ? f4(A) : `${f4(A)} / ${f4(sn1)}`) : Math.abs(sn0 - sn1) < 1e-6 ? (Math.abs(sn0 - 1) < 1e-9 ? `${f4(A)} x 2` : `${f4(A)} / ${f4(sn0)} x 2`) : `${f4(A)} / ${f4(sn0)} + ${f4(A)} / ${f4(sn1)}`;
             endFace = S.add(F('wallOut'), once ? '(단부 마구리 - 종점면)' : '(단부 마구리)', ex);
         }
-        for (const [part, cap, ex] of formLines) { const v = S.add(F(part), cap, ex); if (/브래킷/.test(cap)) bracketForm += v; }
+        for (const [part, cap, ex] of formLines) {
+            if (PP && (part === 'rail' || part === 'cut')) {
+                const v = PP.add(F(part), cap, ex);
+                // 스페이서 (ACulvert 난간벽·차수벽 시트: 벽체용 = 옆면, 마구리 제외)
+                if (it.spacer && !/마구리/.test(cap)) PP.add({ group: '스페이서', spec: o.general.spacerRule === SPACER_RULES[1] ? '수직용' : '벽체용', unit: 'm²' }, cap, f3(v));
+                continue;
+            }
+            const v = S.add(F(part), cap, ex); if (/브래킷/.test(cap)) bracketForm += v;
+        }
     }
 
     // ── 동바리 ──
@@ -864,6 +878,36 @@ function approachGeneral(ctx, a, i) {
 }
 
 // ── 집계표 ───────────────────────────────────────────────────────────
+
+// ACulvert 집계표 공종 이름 / 고정 행 [group, spec, unit]
+const ACU_NAMES = { '스티로폼': '스치로폴', '수팽창성 지수제': '수팽창 지수제', '철근가공,조립': '철근 가공조립', '시공이음 면정리': '시공이음면정리' };
+const ACU_FIXED = [
+    ['거푸집', '무늬거푸집', 'm²'], ['철근 가공조립', '복잡', 'TON'], ['철근 가공조립', '보통', 'TON'], ['철근 가공조립', '간단', 'TON'],
+    ['비계', '', 'm²'], ['동바리', '', '공m³'], ['잡석채움', '', 'm³'], ['지수판', '', 'm'], ['스치로폴', 'T=20mm', 'm²'], ['스치로폴', 'T=10mm', 'm²'],
+    ['실런트', '', 'm'], ['다웰바', '', 'EA'], ['스페이서', '', 'm²'], ['부직포', '', 'm²'], ['Drain Board', '', 'm²'], ['PVC Pipe', '', 'm'],
+    ['시트방수', '', 'm²'], ['시공이음면정리', '', 'm²'], ['수팽창 지수제', '', 'm'], ['평판재하시험', '', '회'],
+];
+/** 총괄집계표를 ACulvert 형식으로: 이름 바꾸고, 없는 공종은 0 행 (집계 시트 반환) */
+export function acuForm(sh) {
+    const nm = (g) => ACU_NAMES[g] || g;
+    const spec = (it) => (it.group === '스티로폼' ? `T=${parseFloat(it.spec)}mm` : it.spec);
+    const items = sh.items.map(it => ({ ...it, group: nm(it.group), spec: spec(it) }));
+    const has = (g, sp) => items.some(it => it.group === g && (!sp || it.spec === sp));
+    for (const [g, sp, u] of ACU_FIXED) {
+        if (has(g, sp)) continue;
+        if (!sp && has(g)) continue;
+        const at = items.map(it => it.group).lastIndexOf(g);
+        const row = { key: `${g}|${sp}||${u}|0`, group: g, spec: sp, sub: '', unit: u, vals: sh.cols.map(() => 0), refs: sh.cols.map(() => null), total: 0, zero: true };
+        if (at >= 0) items.splice(at + 1, 0, row);
+        else {
+            const gi = gIdx(g);
+            const pos = items.findIndex(it => gIdx(it.group) > gi);
+            items.splice(pos < 0 ? items.length : pos, 0, row);
+        }
+    }
+    const rows = items.map(r => [r.group, r.spec, r.sub, r.unit, ...r.vals.map(v => (v == null ? '-' : v)), r.total]);
+    return { ...sh, items, rows };
+}
 
 /** parts = [{ sheet (산근 또는 집계), name }] → 집계 시트 */
 function summarySheet(id, name, tab, parts, fig) {
@@ -1249,7 +1293,8 @@ export function quantities(p, opts = {}) {
     const o = merge(getQuantityOptions(p, ci), opts);
     const d = getDesign(p);
     const bl = blocks(c);
-    const ctx = { p, c, ci, o, d, nb: bl.length };
+    const ctx = { p, c, ci, o, d, nb: bl.length, pp: null, ppConc: [] };
+    if (o.parapetCol && parapetApplicable(c)) ctx.pp = new QSet('g-pp', '난간벽·차수벽 산출근거', '일반', { type: 'body', bi: 0 });
     const sheets = [];
     const cname = c.name || `암거${ci + 1}`;
 
@@ -1270,8 +1315,16 @@ export function quantities(p, opts = {}) {
     sheets.push(...bodySets);
     const gBody = summarySheet('g-body', `${cname} 일반수량 집계표`, '일반', bodySets.map((s, i) => ({ sheet: s, name: `Block${i + 1}` })), { type: 'body', bi: 0 });
     sheets.push(gBody);
-    const groups = [{ sheet: gBody, name: cname }];
+    const groups = [{ sheet: gBody, name: o.parapetCol ? '암거' : cname }];
     const treeG = [{ id: gBody.id, label: gBody.name, kind: '집계', children: bodySets.map(s => ({ id: s.id, label: s.name, kind: '산근' })) }];
+    if (ctx.pp && ctx.pp.items.length) {
+        const rs = ctx.ppConc.filter(v => v);
+        if (o.items.pour && rs.length) ctx.pp.add({ group: '콘크리트 타설', spec: '펌프카타설', sub: '0~15m', unit: 'm³' }, '(철근콘크리트)', rs.map(f3).join(' + '));
+        const pp = ctx.pp.finish();
+        sheets.push(pp);
+        groups.push({ sheet: pp, name: '난간벽' });
+        treeG.push({ id: pp.id, label: pp.name, kind: '산근' });
+    }
     const wings = installedWings(c);
     for (const type of ['일체식', '옹벽식']) {
         const ws = wings.filter(w => w.type === type);
@@ -1294,7 +1347,8 @@ export function quantities(p, opts = {}) {
         groups.push({ sheet: sm, name: '접속슬래브' });
         treeG.push({ id: 'g-ap', label: sm.name, kind: '집계', children: sets.map(s => ({ id: s.id, label: s.name, kind: '산근' })) });
     }
-    const gTot = summarySheet('g-total', '일반수량 총괄집계표', '일반', groups.filter(x => o.wallInTotal || !x.isWall), { type: 'body', bi: 0 });
+    let gTot = summarySheet('g-total', '일반수량 총괄집계표', '일반', groups.filter(x => o.wallInTotal || !x.isWall), { type: 'body', bi: 0 });
+    if (o.acuSummary) gTot = acuForm(gTot);
     sheets.push(gTot);
 
     // ── 공통 (철근) ──

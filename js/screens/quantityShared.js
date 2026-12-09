@@ -240,6 +240,8 @@ export function optionsDialog(ctx) {
                 ['엑셀로 출력시 산출근거 셀 참조', chkCell(() => draft.refBasis, v => { draft.refBasis = v; }, '셀 참조', '셀 참조 안함')],
                 ['철근 할증율 적용', chkCell(() => draft.rebarWaste, v => { draft.rebarWaste = v; }, '적용', '적용 안함')],
                 ['옹벽수량을 총괄집계표에 합산', chkCell(() => draft.wallInTotal, v => { draft.wallInTotal = v; }, '적용', '적용 안함')],
+                ['난간벽·차수벽 별도 집계 열', chkCell(() => draft.parapetCol, v => { draft.parapetCol = v; }, '적용', '적용 안함')],
+                ['총괄집계표 ACulvert 형식', chkCell(() => draft.acuSummary, v => { draft.acuSummary = v; }, '적용', '적용 안함')],
                 ['토공 터파기 끝단 경사부', custom('select', () => draft.earthEnds || '양단', set(v => { draft.earthEnds = v; }), { options: ['양단', '시점만', '없음'], hint: '암거 시·종점 바깥의 종방향 터파기 경사부. ACulvert 성과품은 시점만 계산합니다.' })],
             ].map(([t, cell]) => ({ head: [{ t, cs: 2 }], cells: [cell] }));
             OUTPUT_ITEMS.forEach(([k, t], i) => rows.push({
@@ -251,8 +253,8 @@ export function optionsDialog(ctx) {
             const G = draft.general;
             const unit = (u) => lbl(u, { cls: 'ro', align: 'center' });
             const rows = [
-                { head: [{ t: '동바리', cs: 2 }], cells: [lbl(G.shore, { cls: 'ro', align: 'right' }), unit('')] },
-                { head: [{ t: '비계', cs: 2 }], cells: [lbl(G.scaffold, { cls: 'ro', align: 'right' }), unit('')] },
+                { head: [{ t: '동바리', cs: 2 }], cells: [custom('select', () => G.shore, set(v => { G.shore = v; }), { options: ['강관', '시스템'] }), unit('')] },
+                { head: [{ t: '비계', cs: 2 }], cells: [custom('select', () => G.scaffold, set(v => { G.scaffold = v; }), { options: ['강관', '시스템'] }), unit('')] },
                 { head: [{ t: '비계수량 공제높이', cs: 2 }], cells: [custom('num', () => G.scaffoldDeduct, set(v => { G.scaffoldDeduct = +v || 0; }), { dec: 0 }), unit('mm')] },
                 { head: [{ t: '지수판', cs: 2 }], cells: [custom('text', () => G.waterstop, set(v => { G.waterstop = v; }), { align: 'right' }), unit('')] },
                 { head: [{ t: '실런트', cs: 2 }], cells: [custom('text', () => G.sealant, set(v => { G.sealant = v; }), { align: 'right' }), unit('')] },
