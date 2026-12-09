@@ -26,6 +26,7 @@ import { mainBarLayout, steelAt, barArea, barD, memberThickness, hText, fyOfCat 
 import { horzLayout, horzAsAt, getHorzSet } from './rebarHorz.js';
 import { horzCheck } from './rebarCheck.js';
 import { exposureCheck, TC_DUR_HEAD, GRADE_LIMIT } from './exposure.js';
+import { stmModel, stmCheck, stmDrawing } from './stmCorner.js';
 import { buoyancyCheck, bearingCheck } from './buoyancy.js';
 import { pileSprings, pileCheck } from './pileFound.js';
 import { getChecks, checkCondition, sectionName } from './loadHelpers.js';
@@ -60,6 +61,7 @@ export const CHAPTERS = [
     { id: 'found', title: '기초 검토', perCheck: true },
     { id: 'horz', title: '수평철근 검토', perCheck: true },
     { id: 'joint', title: '절점부 검토', perCheck: true },
+    { id: 'stm', title: 'STM해석 우각부 검토', perCheck: true, lsdOnly: true },
     { id: 'approach', title: '접속슬래브 검토', perCheck: false },
     { id: 'girder', title: '기둥 및 종방향 거더 검토', perCheck: false },
 ];
@@ -121,7 +123,7 @@ function chDesign(rep, doc) {
             ['적용기준', '도로교 설계기준(한계상태설계법) KDS 24 10 11, 콘크리트교 설계기준 KDS 24 14 21, 도로암거 KDS 44 90 00, 하중조합 KDS 24 12 11'],
             ['구조해석', `2D Frame 해석 (내장 해석기, 지반스프링 ${d.opt.soil2dStatic})`],
         ]);
-        doc.note('※ 본체 단면검토(휨·휨압축·전단·사용성)는 KDS 24 14 21 한계상태 식으로 검토합니다. 절점부(fctk)·수축온도철근(KDS 4.6.15)·직접기초 지지력(SPT, φb)도 한계상태 식입니다. 날개벽·접속슬래브·기둥·종방향 거더와 STM 우각부는 아직 강도설계법 식입니다 (개발계획서 L-8, L-12).');
+        doc.note('※ 본체 단면검토(휨·휨압축·전단·사용성)는 KDS 24 14 21 한계상태 식으로 검토합니다. 절점부(fctk)·수축온도철근(KDS 4.6.15)·직접기초 지지력(SPT, φb)도 한계상태 식입니다. 우각부는 스트럿-타이 모델(KDS 24 14 21 4.1.5)로 따로 검토합니다. 날개벽·접속슬래브·기둥·종방향 거더는 아직 강도설계법 식입니다 (개발계획서 L-12).');
         const m = e.lsd;
         doc.h2('사용재료 (KDS 24 14 21)');
         doc.table([['구분', '기호', '값', '단위']], [
@@ -1320,6 +1322,157 @@ function perMeterOf(x, member, face, sR) {
     } catch { return 4; }
 }
 
+// ── STM 우각부 (한계상태설계법, L-8) ───────────────────────────────
+
+/**
+ * 검토단면 x 의 우각부 STM 검토 목록 (계산서·회귀 공용).
+ * 반환 [{ corner:'TL'|..., title, kind:'closed'|'opening', state:'극한'|'극단', M, src, model, check, asTie, asTxt }]
+ */
+export function stmCases(rep, x) {
+    const res = resOf(rep, x);
+    const g = x.g, e = rep.d.env;
+    if (!res.length || !e.lsd || g.kind === 'DOUBLE') return [];
+    let hr = null;
+    try { hr = getHaunchRebar(rep.c, x.bi, g); } catch { hr = null; }
+    const corners = g.kind === 'U' ? ['BL', 'BR'] : ['TL', 'BL', 'TR', 'BR'];
+    const title = { TL: '좌측상부', TR: '우측상부', BL: '좌측하부', BR: '우측하부' };
+    const out = [];
+    const sig = {};
+    for (const k of corners) {
+        const top = k[0] === 'T', left = k[1] === 'L';
+        const slabId = top ? 'top' : 'bottom', wallId = left ? 'left' : 'right';
+        const outS = top ? 'U' : 'L', inS = top ? 'L' : 'U';
+        const endOf = (gid, end) => {
+            const list = res.filter(r => r.gid === gid);
+            if (!list.length) return null;
+            return list.reduce((a, b) => (end === 'min' ? (b.sR < a.sR ? b : a) : (b.sR > a.sR ? b : a))).sR;
+        };
+        const sS = endOf(slabId, left ? 'min' : 'max'), sW = endOf(wallId, top ? 'min' : 'max');
+        if (sS == null || sW == null) continue;
+        const near = (r, s) => Math.abs(r.sR - s) < 1;
+        const pickM = (gid, fk, s, state) => res.filter(r => r.gid === gid && r.fk === fk && r.state === state && near(r, s) && !r.anchorNeg)
+            .reduce((a, b) => (!a || b.Mu > a.Mu ? b : a), null);
+        const steel = (gid, fk, s) => {
+            try { const st = steelAt(x.layout, rebarMember(gid), fk, s); return st.As > 0 ? st : { As: 0, cover: st.cover || 100, bars: [] }; } catch { return { As: 0, cover: 100, bars: [] }; }
+        };
+        const tS = (top ? g.UT : g.LT) / 1000, tW = (left ? g.WL : g.WR) / 1000;
+        const cells = g.cells;
+        const cell = left ? cells[0] : cells[cells.length - 1];
+        const hk = (top ? 'U' : 'L') + (left ? 'L' : 'R');
+        const hc = (((g.sec && g.sec.haunch) || [])[cell ? cell.index : 0] || {})[hk];
+        const prof = hc && hc.use ? haunchProfileOf(hc) : null;
+        const hx = prof ? prof.w / 1000 : 0, hy = prof ? prof.s / 1000 : 0;
+        for (const kind of ['closed', 'opening']) {
+            const fS = kind === 'closed' ? outS : inS, fW = kind === 'closed' ? 'O' : 'I';
+            const stS = steel(slabId, fS, sS), stW = steel(wallId, fW, sW);
+            for (const state of ['극한', '극단']) {
+                const rs = pickM(slabId, fS, sS, state), rw = pickM(wallId, fW, sW, state);
+                const M = Math.max(rs ? rs.Mu : 0, rw ? rw.Mu : 0);
+                if (!(M > 1e-3)) continue;
+                const src = rs && rs.Mu >= (rw ? rw.Mu : 0) ? rs : rw;
+                const phi = state === '극한' ? e.lsd.phi.ult : e.lsd.phi.ext;
+                const model = stmModel({ pos: top ? 'top' : 'bottom', kind, tw: tW, ts: tS, hx, hy, cw: stW.cover / 1000, cs: stS.cover / 1000, M, phi });
+                // 대각 타이 사용 철근: 닫힘 = 우각부를 감아 도는 외측 주철근 (슬래브·벽체 중 작은 쪽),
+                //   열림 = 헌치철근 (없으면 내측 주철근 중 작은 쪽)
+                let asTie, asTxt;
+                if (kind === 'closed') {
+                    asTie = Math.min(stS.As, stW.As);
+                    asTxt = `외측 주철근 ${stS.As <= stW.As ? '슬래브' : '벽체'} (${stS.bars && stS.bars.length ? barText(stS.As <= stW.As ? stS : stW) : '-'})`;
+                } else {
+                    const hcol = hr && hr.haunch && hr.haunch[slabId] && hr.haunch[slabId][left ? 'L' : 'R'];
+                    if (prof && hcol && hcol.c1) {
+                        const perM = perMeterOf(x, slabId, outS, sS);
+                        asTie = barArea(hcol.c1) * perM;
+                        asTxt = `헌치철근 ${hcol.c1} × ${f2(perM)} EA/m`;
+                    } else {
+                        asTie = Math.min(stS.As, stW.As);
+                        asTxt = `내측 주철근 ${stS.As <= stW.As ? '슬래브' : '벽체'} (${stS.bars && stS.bars.length ? barText(stS.As <= stW.As ? stS : stW) : '-'})`;
+                    }
+                }
+                let check = null;
+                try { check = stmCheck(model, { fck: +e.fck, fy: +e.fy }, { tieD: asTie }); } catch (err) { check = { error: err.message }; }
+                const item = { corner: k, title: title[k], kind, state, M, src, model, check, asTie, asTxt };
+                // 우측 우각부: 좌측과 형상·모멘트가 같으면 생략 (좌우 대칭)
+                const key = `${top ? 'T' : 'B'}|${kind}|${state}`;
+                const sg = [tS, tW, hx, hy, model.cw, model.cs, asTie, M].map(v => v.toFixed(4)).join(',');
+                if (!left && sig[key] && (() => { const a = sig[key].split(',').map(Number), b = sg.split(',').map(Number); return a.every((v, i) => Math.abs(v - b[i]) <= Math.max(1e-4, Math.abs(v) * 0.005)); })()) continue;
+                if (left) sig[key] = sg;
+                out.push(item);
+            }
+        }
+    }
+    return out;
+}
+
+/** 보고서 없이 검토단면 k 의 우각부 STM 검토 (회귀 시험용) */
+export function stmCasesFor(p, c, k = 0) {
+    const rep = { p, c, d: getDesign(p), opts: {}, figures: [], cache: new Map() };
+    return stmCases(rep, ctxFor(rep, k));
+}
+
+function chStm(rep, doc, x) {
+    const e = rep.d.env, fck = +e.fck, fy = +e.fy;
+    if (x.g.kind === 'DOUBLE') { doc.note('2층 암거는 STM 우각부 검토를 지원하지 않습니다.'); return; }
+    const list = stmCases(rep, x);
+    if (!list.length) { doc.note('단면력 없음: ' + (x.dfError || '우각부 모멘트가 없습니다')); return; }
+    doc.h2('설계조건');
+    doc.eq(`본체강도 fck = ${fck} MPa,  철근강도 fy = ${fy} MPa`);
+    doc.eq(`재료계수 극한한계상태 φc = ${e.lsd.phi.ult.c}, φs = ${e.lsd.phi.ult.s} / 극단상황한계상태 φc = ${e.lsd.phi.ext.c}, φs = ${e.lsd.phi.ext.s}`);
+    doc.note('우각부 모멘트를 슬래브 끝·벽체 끝에 우력 F = M / z 로 재하한 8절점 핀 트러스 (Closed: 외측 인장, Opening: 내측 인장). 타이는 철근 도심(피복 c), 압축절점은 a = min(c, (t − c)/4)·φs/φc 깊이, 모델 범위 D = tw + ts + 헌치, 외측 대각 타이 u + v = 0.4D, 내측 대각 스트럿 u + v = 0.9D. 우측 우각부는 좌측과 같으면 생략.');
+    const sumRows = [];
+    for (const it of list) {
+        const { model: m, check: ck } = it;
+        const name = `${it.title}우각부 ${it.kind === 'closed' ? 'Closed' : 'Opening'} ${it.state}`;
+        doc.h2(name);
+        if (!ck || ck.error) { doc.note(`STM 풀이 오류: ${ck ? ck.error : ''}`); continue; }
+        const phi = m.phi;
+        doc.h3('해석 모델링');
+        doc.eq(`M = ${f3(it.M)} kN·m  (${it.src ? `${it.src.member} ${it.src.pos} ${it.src.face}, ${it.src.comb || ''}` : ''})`);
+        doc.eq(`슬래브 ts = ${f0(m.ts * 1000)} mm, 벽체 tw = ${f0(m.tw * 1000)} mm, 헌치 ${f0((m.hx || 0) * 1000)} × ${f0((m.hy || 0) * 1000)} mm → D = ${f0(m.D * 1000)} mm`);
+        doc.eq(`타이 위치 c = ${f1(m.cs * 1000)} (슬래브) / ${f1(m.cw * 1000)} (벽체) mm,  압축절점 a = min(c, (t − c)/4) × φs/φc = ${f1(m.as * 1000)} / ${f1(m.aw * 1000)} mm`);
+        doc.eq(`z = t − c − a : 슬래브 ${f1(m.zs * 1000)} mm, 벽체 ${f1(m.zw * 1000)} mm  →  F = M / z = ${f3(m.Fs)} kN (슬래브 끝), ${f3(m.Fw)} kN (벽체 끝)`);
+        doc.fig(stmDrawing(m), `STM 모델 - ${x.name} ${name}`);
+        const nodes = [...m.nodes].sort((a, b) => a.no - b.no);
+        const half = Math.ceil(nodes.length / 2);
+        const nRows = [];
+        for (let i = 0; i < half; i++) {
+            const a = nodes[i], b = nodes[i + half];
+            nRows.push([a.no, num(a.u, 3), num(m.pos === 'top' ? -a.v : a.v, 3), b ? b.no : '', b ? num(b.u, 3) : '', b ? num(m.pos === 'top' ? -b.v : b.v, 3) : '']);
+        }
+        doc.table([['절점', 'X (m)', 'Z (m)', '절점', 'X (m)', 'Z (m)']], nRows);
+        doc.h3(`스트럿/타이 단면력 (ηi = 1.000)`);
+        const mem = [...m.members].sort((a, b) => a.no - b.no);
+        doc.table([['부재', '절점', '길이 (m)', '부재력 (kN)', '구분']], mem.map(q => [q.no, `${q.ni}-${q.nj}`, num(q.L, 3), num(q.F, 3), q.F > 0 ? '타이' : q.F < 0 ? '스트럿' : '-']));
+        doc.h3('인장타이의 강도 검토');
+        for (const t of ck.ties) {
+            doc.eq(`타이 ${t.m.no} : Ast = Ft / (φs·fy) = ${f3(t.F)}×10³ / (${phi.s.toFixed(2)} × ${fy}) = ${f1(t.req)} mm²`);
+            doc.lines([`사용 철근 : ${it.asTxt} = ${f1(t.use)} mm² ${t.ok ? '≥' : '<'} ${f1(t.req)} mm² -------> ${t.ok ? 'O.K' : 'N.G'}`]);
+        }
+        if (!ck.ties.length) doc.p('대각 타이 인장력 없음');
+        doc.h3('스트럿 강도 검토');
+        doc.eq(`횡방향 인장 없음 : fcd,max = 0.85 × φc × fck = 0.85 × ${phi.c} × ${fck} = ${f3(ck.fcdStrut.plain)} MPa`);
+        doc.eq(`횡방향 인장 (CTT 절점에 닿는 스트럿, ρ < 0.004) : fcd,max = 0.60 × (1 − fck/250) × φc × fck = ${f3(ck.fcdStrut.bottle)} MPa`);
+        doc.note('ρ ≥ 0.004 이면 θ ≥ 75°: 0.85, 60° ~ 75°: 0.70, θ < 60°: 0.60 × (1 − fck/250)·φc·fck 이나, 우각부 스트럿을 가로지르는 보강철근은 없는 것으로 본다 (ACulvert 와 같음).');
+        doc.table([['부재', 'Fu (kN)', 'α (°)', 'fcd,max (MPa)', 'b (mm)', 'Wreq (mm)', '유효폭 I', '유효폭 J', 'Wprov (mm)', '판정']],
+            ck.struts.map(s2 => [s2.m.no, num(s2.Fu, 3), s2.alpha == null ? '-' : num(s2.alpha, 2), num(s2.fcd, 3), 1000, num(s2.wReq, 2), num(s2.m.wI, 0), num(s2.m.wJ, 0), num(s2.wProv, 0), OK(s2.ok)]));
+        doc.note('Wreq = Fu / (fcd,max × b). 유효폭: 압축대·내측 대각 스트럿 = 2a, 타이 = 2c, 그 밖의 스트럿은 절점마다 w = w1·cosθ + (w2 / sinφ)·sinθ 의 작은 값.');
+        doc.h3('절점영역의 강도 검토');
+        doc.eq(`C-C-C : fcd,max = 1.00 × (1 − fck/250) × φc × fck = ${f3(ck.fcdNode.CCC)} MPa (α = 1.1, KDS 24 14 21 4.1.5.4(6))`);
+        doc.eq(`C-C-T : fcd,max = 0.85 × (1 − fck/250) × φc × fck = ${f3(ck.fcdNode.CCT)} MPa`);
+        doc.eq(`C-T-T : fcd,max = 0.75 × (1 − fck/250) × φc × fck = ${f3(ck.fcdNode.CTT)} MPa`);
+        const ndRows = [];
+        for (const nd of ck.nodes) nd.rows.forEach((r, i) => ndRows.push([i ? '' : nd.n.no, i ? '' : nd.type, r.m.no, num(r.Fu, 3), num(nd.fcd, 3), nd.alpha.toFixed(1), num(r.wReq, 2), num(r.wProv, 0), OK(r.ok)]));
+        doc.table([['절점', '타입', '스트럿', 'Fu (kN)', 'fcd,max', 'α', 'Wreq (mm)', 'Wprov (mm)', '판정']], ndRows);
+        const tr = ck.ties.reduce((a, t) => Math.max(a, t.use > 0 ? t.req / t.use : Infinity), 0);
+        const sr = ck.struts.reduce((a, s2) => Math.max(a, s2.wProv ? s2.wReq / s2.wProv : 0), 0);
+        const nr = ck.nodes.reduce((a, nd) => Math.max(a, ...nd.rows.map(r => (r.wProv ? r.wReq / r.wProv : 0))), 0);
+        sumRows.push([`${it.title}`, `${it.kind === 'closed' ? 'Closed' : 'Opening'} ${it.state}`, num(it.M, 3), num(Math.max(m.Fs, m.Fw), 3),
+            ck.ties.length ? `${f1(Math.max(...ck.ties.map(t => t.req)))} / ${f1(it.asTie)}` : '-', num(sr, 3), num(nr, 3), OK(ck.ok && tr <= 1 + 1e-9)]);
+    }
+    doc.h2('STM 우각부 검토 요약');
+    doc.table([['위치', '경우', 'M (kN·m)', 'F (kN)', '타이 As,req / As,use (mm²)', '스트럿 Wreq/Wprov', '절점 Wreq/Wprov', '판정']], sumRows);
+}
+
 // ── 접속슬래브 ──────────────────────────────────────────────────────
 
 function chApproach(rep, doc) {
@@ -1397,7 +1550,7 @@ function chExposure(rep, doc, x) {
     doc.table([['부재', '설계등급', '영(0)응력 한계상태', '균열폭 한계상태', '표면 한계 균열폭 (mm)']], R.map(r => [r.name, r.grade, r.zero, r.crack, r.wk == null ? '-' : f1(r.wk)]));
 }
 
-const BUILDERS = { exposure: chExposure, summary: chSummary, joint: chJoint, approach: chApproach, design: chDesign, section: chSection, loads: chLoads, combos: chCombos, analysis: chAnalysis, members: chMembers, service: chService, buoy: chBuoy, found: chFound, horz: chHorz, girder: chGirder };
+const BUILDERS = { stm: chStm, exposure: chExposure, summary: chSummary, joint: chJoint, approach: chApproach, design: chDesign, section: chSection, loads: chLoads, combos: chCombos, analysis: chAnalysis, members: chMembers, service: chService, buoy: chBuoy, found: chFound, horz: chHorz, girder: chGirder };
 
 // ── 메인 ─────────────────────────────────────────────────────────────
 
