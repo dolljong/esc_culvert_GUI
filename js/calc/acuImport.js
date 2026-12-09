@@ -1,4 +1,4 @@
-// acuImport.js - ACulvert(한길아이티) .acu 파일에서 입력값 가져오기 (읽기 전용, 확인된 항목만)
+// acuImport.js - ACulvert .acu 파일에서 입력값 가져오기 (읽기 전용, 확인된 항목만)
 //
 // 파일 구조: 0x204 바이트 머리말 ("HangilIT ACulvert File Build ... Version 1072")
 //            + [uint32 길이][zlib 블록] 반복 → 이어 붙이면 MFC CArchive 스트림 하나 (LE double, 정렬 없음)
