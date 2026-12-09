@@ -262,10 +262,10 @@ export function optionsDialog(ctx) {
                 { head: [{ t: '시트방수 규격' }], cells: [custom('text', () => G.sheetWp || 'T=2mm', set(v => { G.sheetWp = v; }), { align: 'right' }), unit('')] },
                 { head: [{ t: '시트방수 폭' }], cells: [custom('num', () => G.sheetWpW ?? 400, set(v => { G.sheetWpW = +v || 0; }), { dec: 0 }), unit('mm')] },
             ];
-            const yes = (k, on, off, hint) => ({ cells: [custom('check', () => !!G[k], set(v => { G[k] = v; }), { text: G[k] ? on : off, align: 'right', hint }), unit('')] });
+            const yes = (k, on, hint) => ({ cells: [custom('check', () => !!G[k], set(v => { G[k] = v; }), { text: on, hint }), unit('')] });
             const rules = [
-                ['동바리 헌치 공제', yes('shoreHaunch', '공제 (내공 단면적)', '공제 안 함 (B x H)', 'ACulvert 2025 수로암거는 헌치를 공제하고, 부체#3 은 공제하지 않습니다.')],
-                ['신축이음 마구리 거푸집', yes('jointFormOnce', '한 번 (이음부 1 + 시·종점)', '블록마다 양단', '신축이음부 양쪽 블록이 마구리를 모두 세지 않도록 합니다 (ACulvert).')],
+                ['동바리 헌치 공제', yes('shoreHaunch', '공제 (내공 단면적, 해제 시 B x H)', 'ACulvert 2025 수로암거는 헌치를 공제하고, 부체#3 은 공제하지 않습니다.')],
+                ['신축이음 마구리 거푸집', yes('jointFormOnce', '한 번만 (해제 시 블록마다 양단)', '신축이음부 양쪽 블록이 마구리를 모두 세지 않도록 합니다 (ACulvert).')],
                 ['다웰바 개수', { cells: [custom('select', () => G.dowelRule || DOWEL_RULES[0], set(v => { G.dowelRule = v; }), { options: DOWEL_RULES, hint: 'INT(L/ctc)+1: 양 끝 포함, ROUNDUP(L/ctc): ACulvert 수로암거' }), unit('')] }],
                 ['스페이서 구분', { cells: [custom('select', () => G.spacerRule || SPACER_RULES[0], set(v => { G.spacerRule = v; }), { options: SPACER_RULES, hint: '수직/수평: 벽체·헌치 면 / 슬래브 하면 + 저면 (ACulvert 수로암거)' }), unit('')] }],
             ];
