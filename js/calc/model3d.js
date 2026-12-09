@@ -3,7 +3,7 @@
 // 좌표: X, Y = 평면 (선형 좌표, mm), Z = 높이 (본체 하면 0, mm)
 //   본체: 블록마다 단면(외곽 − 내공·헌치)을 선형을 따라 밀어낸다. 블록 시·종점은 이음 각도로 비스듬하고 이음 간격만큼 띄운다.
 //         곡선 선형도 따라가도록 길이 방향을 잘게 나눈다.
-//   버림콘크리트, 부상방지저판, 접속슬래브(브래킷 포함), 날개벽.
+//   버림콘크리트, 부상방지저판, 접속슬래브(브래킷 포함), 날개벽, 잡석(잡석기초 블록), 말뚝(말뚝기초 블록 — 12각 기둥).
 // 반환: { parts: [{ key, name, color, faces: [{ pts:[[x,y,z]...], holes?:[[[x,y,z]...]] }] }], warnings }
 
 import { blocks } from '../core/model.js';
@@ -14,6 +14,9 @@ import { hasApproach } from './approachRebar.js';
 import { getApproach, approachSection, approachPlan } from './approachGeom.js';
 import { getParapet, parapetApplicable, parapetSide } from './parapetGeom.js';
 import { wingPlansGlobal, integralElevation, wallSection, defaultWallRow } from './wingGeom.js';
+import { foundRowOfBlock } from './foundType.js';
+import { pileBlock } from './pileFound.js';
+import { pileList } from './cipBars.js';
 
 const K = 1000;
 const n0 = (v) => (v != null && v !== '' && isFinite(+v) ? +v : 0);
@@ -21,6 +24,8 @@ const n0 = (v) => (v != null && v !== '' && isFinite(+v) ? +v : 0);
 export const PARTS3D = [
     { key: 'body', name: '본체', color: [176, 190, 206] },
     { key: 'lean', name: '버림콘크리트', color: [130, 130, 130] },
+    { key: 'rubble', name: '잡석', color: [165, 150, 125] },
+    { key: 'pile', name: '말뚝', color: [120, 120, 140] },
     { key: 'approach', name: '접속슬래브', color: [205, 182, 135] },
     { key: 'wing', name: '날개벽', color: [150, 184, 152] },
     { key: 'rail', name: '난간벽', color: [214, 160, 150] },
@@ -189,6 +194,25 @@ export function buildModel3d(p, c) {
         extrude(parts.body.faces, [g.outer, ...holes], map, segs);
         if (g.antiFloat) for (const pl of [g.antiFloat.left, g.antiFloat.right]) extrude(parts.body.faces, [pl], map, segs);
         if (g.lean) extrude(parts.lean.faces, [g.lean.poly], map, segs);
+        // 잡석 (잡석기초): 버림콘크리트 아래 같은 폭으로 / 말뚝 (말뚝기초): 기초 하면에서 아래로
+        try {
+            const fr0 = foundRowOfBlock(c, b.index);
+            const lt = g.lean ? n0(g.lean.t) : 0;
+            if (/잡석/.test(fr0.type || '') && n0(fr0.rubble) > 0) {
+                const xs = g.lean ? g.lean.poly.map(q => q[0]) : [g.baseX0, g.baseX1];
+                const xa = Math.min(...xs), xb = Math.max(...xs);
+                extrude(parts.rubble.faces, [[[xa, -lt - n0(fr0.rubble)], [xb, -lt - n0(fr0.rubble)], [xb, -lt], [xa, -lt]]], map, segs);
+            }
+            const piles = fr0.type === '말뚝기초' ? pileList(c, b.index) : [];
+            if (piles.length) {
+                const R = (n0(pileBlock(c, b.index).spec.D) || 500) / 2;
+                for (const q of piles) {
+                    const [cx, cy] = plan(s0 + q.x / K, fr.vOfX(g.baseX0 + q.y));
+                    const poly = Array.from({ length: 12 }, (_, k2) => [cx + R * Math.cos(k2 * Math.PI / 6), cy + R * Math.sin(k2 * Math.PI / 6)]);
+                    prism(parts.pile.faces, poly, -q.len, poly.map(() => 0));
+                }
+            }
+        } catch (e) { warnings.push(`블록${b.index + 1} 기초: ${e.message}`); }
         if ((g.walls || []).some(w => w.type && w.type !== '연속벽체')) warnings.push(`블록${b.index + 1}: 기둥형 중간벽은 연속벽체로 표시합니다.`);
         // 난간벽 / 차수벽: 첫 블록 시점, 끝 블록 종점의 단부면을 따라 전폭으로
         if (parapetApplicable(c)) {

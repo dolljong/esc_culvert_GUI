@@ -56,4 +56,19 @@ const mk = (pile) => {
     const qa = LH.paveLoad(d, { type: '아스팔트 포장', t: 600 });
     chk(Math.abs(q.q - 0.6 * 19) < 1e-9 && Math.abs(qa.q - 0.6 * d.env.gAsphalt) < 1e-9, `도상 0.6 m × 19 = ${q.q.toFixed(2)} kN/m² (아스팔트 ${qa.q.toFixed(2)})`);
 }
+// P4-3: 3D 보기 — 말뚝·잡석
+{
+    const M3 = await import(R('calc/model3d.js'));
+    const p = mk('PHC말뚝');
+    const m = M3.buildModel3d(p, p.culverts[0]);
+    const pile = m.parts.find(x => x.key === 'pile');
+    const np = [0, 1, 2].reduce((a, bi) => a + CB.pileList(p.culverts[0], bi).length, 0);
+    const zmin = pile ? Math.min(...pile.faces.flatMap(f => f.pts.map(q => q[2]))) : 0;
+    chk(pile && pile.faces.length === np * 14 && zmin < -1000, `3D 말뚝 ${np}본 (면 ${pile && pile.faces.length}, 선단 z ${zmin})`);
+    const p2 = M.normalizeProject(M.exampleProject());
+    const ft = FT.getFoundType(p2.culverts[0]); ft.rows[0].type = '잡석기초'; p2.culverts[0].foundType = ft;
+    store.replace(p2);
+    const m2 = M3.buildModel3d(store.project, store.project.culverts[0]);
+    chk(m2.parts.some(x => x.key === 'rubble' && x.faces.length > 0) && !m2.parts.some(x => x.key === 'pile'), '3D 잡석 (잡석기초), 말뚝 없음');
+}
 console.log(`${n}건 중 실패 ${fail}`);
