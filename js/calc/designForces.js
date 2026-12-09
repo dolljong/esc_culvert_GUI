@@ -165,6 +165,8 @@ export function designForces(p, c, k = 0) {
                     const f = tensionFace(id, v);
                     if (Math.abs(v) > Math.abs(Ms5[f])) Ms5[f] = v;
                 }
+                // 균열 판정 모멘트 = 사용Ⅰ·Ⅴ 포락 (ACulvert SEENV)
+                for (const f of ['A', 'B']) if (Math.abs(Ms5[f]) > Math.abs(Ms[f])) Ms[f] = Ms5[f];
             }
             const gV = governingV(r, id, col.sV ?? col.s, col.modelV || '자동');
             return {

@@ -11,7 +11,8 @@
 
 import { getApproach, approachSection, approachPlan } from './approachGeom.js';
 import { sectionGeom } from './sectionGeom.js';
-import { getDesign, DB_WHEEL } from './design.js';
+import { getDesign, DB_WHEEL, isLsd, lsdMaterial } from './design.js';
+import { flexureLsd, requiredAsLsd, shearLsd, serviceLsd } from './rcLsd.js';
 import { barArea, barD, materials, getSettings, coverOf, devLength, lapLength } from './rebar.js';
 import { shapeFromPts } from './barShapes.js';
 import { defaultBracketRebar } from './rebarHaunch.js';
@@ -337,6 +338,7 @@ export function approachCheck(p, c, i) {
     const VL = Ps * cV * Math.max(0, L - xV - cV / 2) / L;
     const Vu = 1.3 * VD + 2.15 * VL;
     const As = barArea(r.main.bottom.dia) * 1000 / (n0(r.main.bottom.ctc) || 125);
+    if (isLsd(des)) return approachLsd({ r, Dm, des, fckA, fyA, Ltot, L, t, d, D, W1, W2, wD, pave, fillT, gFill, xV, shPos, As });
     const sec = { b: 1000, h: t, d, As, fck: fckA, fy: fyA, code };
     const fl = flexure(sec);
     const sCtc = n0(r.shear.ctc) || 300;
@@ -368,6 +370,62 @@ export function approachCheck(p, c, i) {
             ok: sv.phiVn / 1e3 >= Vu && okMin && okS,
         },
         crack: cr,
+        bearing: { R: R0, bW, fb, fbAllow, ok: fb <= fbAllow },
+    };
+}
+
+/**
+ * 한계상태설계법 접속슬래브 (ACulvert 2025 '접속슬래브 좌측부 검토', KDS 24 14 21).
+ *   DC = 접속판 자중, DW = 포장 + 흙, LL = KL-510 후륜 2 × 96 kN, 충격계수 0.25
+ *   극한Ⅰ ST1 = 1.25DC + 1.50DW + 1.80LL, 사용Ⅰ SE1 = DC + DW + LL (균열 판정), 사용Ⅴ SE5 = DC + DW (균열 검토), ηi = 1.0
+ *   휨·전단·사용성은 본체와 같은 rcLsd 식, 건조수축·온도철근 0.75Ag/fy (KDS 24 14 21 4.6.15)
+ */
+export function approachLsd(o) {
+    const { r, Dm, des, fckA, fyA, L, t, d, D, W1, W2, pave, xV, As } = o;
+    const m = lsdMaterial(fckA, fyA, +(des.env && des.env.Es) || 200000);
+    const phi = m.phi.ult;
+    const P = 96, imp = 0.25;                                          // KL-510 후륜, 충격계수 (ACulvert)
+    const Le = 0.2 + 2 * Math.max(D, pave.t);
+    const Ps = 2 * P * (1 + imp) / (3 * Le);
+    const cM = Math.min(Le, L);
+    const Md1 = W2 * L * L / 8, Md2 = W1 * L * L / 8;                  // DC, DW
+    const ML = Ps * cM * (2 * L - cM) / 8;
+    const Vd1 = W2 * Math.max(0, L / 2 - xV), Vd2 = W1 * Math.max(0, L / 2 - xV);
+    const cV = Math.min(Le, Math.max(0, L - xV));
+    const VL = Ps * cV * Math.max(0, L - xV - cV / 2) / L;
+    const F = { DC: 1.25, DW: 1.5, LL: 1.8 };
+    const Mu = F.DC * Md1 + F.DW * Md2 + F.LL * ML;
+    const Vu = F.DC * Vd1 + F.DW * Vd2 + F.LL * VL;
+    const Ms = Md1 + Md2 + ML, Ms5 = Md1 + Md2, Vs = Vd1 + Vd2 + VL, Vs5 = Vd1 + Vd2;
+    const sec = { b: 1000, h: t, d, As };
+    const fl = flexureLsd(sec, m, phi);
+    const AsReq = requiredAsLsd(sec, m, phi, Mu * 1e6);
+    const AsMin = Math.min(fl.rhoMin * 1000 * d, isFinite(AsReq) ? 4 / 3 * AsReq : Infinity);
+    const okRho = As >= AsMin - 1e-6 && As <= 0.04 * 1000 * d + 1e-6;
+    const Mr = fl.Mr / 1e6;
+    const sCtc = n0(r.shear.ctc) || 300;
+    const Av = r.shear.dia ? barArea(r.shear.dia) * 1000 / (((+r.shear.n || 4) * (n0(r.main.bottom.ctc) || 125))) : 0;
+    const sh = shearLsd(sec, m, phi, Vu * 1e3, 0, Av ? { Av, s: sCtc, fvy: fyA } : {});
+    const Vr = (sh.Vr || sh.Vcd) / 1e3;
+    let cr = null;
+    try { cr = serviceLsd({ ...sec, db: barD(r.main.bottom.dia), spacing: n0(r.main.bottom.ctc) || 125 }, m, Ms * 1e6, Ms5 * 1e6, 0, { wk: 0.3 }); } catch { cr = null; }
+    // 건조수축·온도철근 (수평 = 배력 상·하면, 수직 = 하면 주철근 — ACulvert)
+    const per = (b) => (b && b.dia && n0(b.ctc) ? barArea(b.dia) * 1000 / n0(b.ctc) : 0);
+    const tReq = 0.75 * t * 1000 / fyA;
+    const temp = { req: tReq, horz: per(r.horz.top) + per(r.horz.bottom), vert: As };
+    temp.ok = temp.horz >= tReq - 1e-6 && temp.vert >= tReq - 1e-6;
+    // 받침부 지압: 지점 반력 (x = 0) ST1
+    const sx = Dm.sec;
+    const bW = Math.max(100, (sx && sx.bracket ? Math.abs(sx.bracket[1][0] - sx.bracket[0][0]) : 300) - n0(Dm.a.St));
+    const R0 = F.DC * W2 * L / 2 + F.DW * W1 * L / 2 + F.LL * Ps * cM * (L - cM / 2) / L;
+    const fb = R0 * 1e3 / (bW * 1000);
+    const fbAllow = phi.c * 0.85 * fckA;
+    return {
+        ...o, lsd: true, m, phi, F, Lp: L, ang: Dm.sin, P, imp, Le, Ps, Md1, Md2, MD: Md1 + Md2, ML, Vd1, Vd2, VD: Vd1 + Vd2, VL, Mu, Vu, Ms, Ms5, Vs, Vs5,
+        AsReq, AsMin, Mr,
+        flex: { ...fl, phiMn: Mr, ok: Mr >= Mu && fl.okC && fl.okEs, okRho, AsReq, AsMin },
+        shear: { ...sh, phiVc: sh.Vcd / 1e3, phiVn: Vr, Av, s: sCtc, ok: Vr >= Vu - 1e-9 },
+        crack: cr, temp,
         bearing: { R: R0, bW, fb, fbAllow, ok: fb <= fbAllow },
     };
 }

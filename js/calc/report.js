@@ -55,6 +55,7 @@ export const CHAPTERS = [
     { id: 'loads', title: '하중산정', perCheck: true },
     { id: 'combos', title: '하중조합', perCheck: true },
     { id: 'analysis', title: '구조해석', perCheck: true },
+    { id: 'forces', title: '단면력정리', perCheck: true, lsdOnly: true },
     { id: 'members', title: '단면검토', perCheck: true },
     { id: 'service', title: '사용성 검토', perCheck: true },
     { id: 'buoy', title: '부력 및 지지력 검토', perCheck: true },
@@ -64,6 +65,7 @@ export const CHAPTERS = [
     { id: 'stm', title: 'STM해석 우각부 검토', perCheck: true, lsdOnly: true },
     { id: 'approach', title: '접속슬래브 검토', perCheck: false },
     { id: 'girder', title: '기둥 및 종방향 거더 검토', perCheck: false },
+    { id: 'refs', title: '참고문헌', perCheck: false, lsdOnly: true },
 ];
 
 /** 기본 철근 (배근 입력이 없을 때 가정) */
@@ -123,7 +125,7 @@ function chDesign(rep, doc) {
             ['적용기준', '도로교 설계기준(한계상태설계법) KDS 24 10 11, 콘크리트교 설계기준 KDS 24 14 21, 도로암거 KDS 44 90 00, 하중조합 KDS 24 12 11'],
             ['구조해석', `2D Frame 해석 (내장 해석기, 지반스프링 ${d.opt.soil2dStatic})`],
         ]);
-        doc.note('※ 본체 단면검토(휨·휨압축·전단·사용성)는 KDS 24 14 21 한계상태 식으로 검토합니다. 절점부(fctk)·수축온도철근(KDS 4.6.15)·직접기초 지지력(SPT, φb)도 한계상태 식입니다. 우각부는 스트럿-타이 모델(KDS 24 14 21 4.1.5)로 따로 검토합니다. 날개벽·접속슬래브·기둥·종방향 거더는 아직 강도설계법 식입니다 (개발계획서 L-12).');
+        doc.note('※ 본체 단면검토(휨·휨압축·전단·사용성)는 KDS 24 14 21 한계상태 식으로 검토합니다. 절점부(fctk)·수축온도철근(KDS 4.6.15)·직접기초 지지력(SPT, φb)도 한계상태 식입니다. 우각부는 스트럿-타이 모델(KDS 24 14 21 4.1.5)로 따로 검토합니다. 접속슬래브는 KDS 하중조합(1.25DC + 1.5DW + 1.8LL, 사용Ⅰ·Ⅴ)과 한계상태 식으로 검토합니다. 날개벽·브래킷·기둥·종방향 거더는 아직 강도설계법 식입니다.');
         const m = e.lsd;
         doc.h2('사용재료 (KDS 24 14 21)');
         doc.table([['구분', '기호', '값', '단위']], [
@@ -325,6 +327,11 @@ function chAnalysis(rep, doc, x) {
         doc.h2('지반반력계수');
         doc.lines(r.kv.lines);
     }
+    if (isLsd(rep.d)) {
+        doc.note("※ 한계상태별 단면력도·단면력 정리·단면력 비교는 '단면력정리' 장에 있습니다.");
+        analysisIo(rep, doc, r);
+        return;
+    }
     doc.h2('부재력 집계 (설계단면력)');
     const head = [['부재', '위치', '검토모델', 'Mu 상/외/좌 (kN·m)', 'Mu 하/내/우 (kN·m)', 'Nu (kN)', 'Vu (kN)', 'Ms 상/외/좌', 'Ms 하/내/우']];
     const rows = [];
@@ -350,7 +357,23 @@ function chAnalysis(rep, doc, x) {
         }
         doc.table([hd], rows2);
     }
-    // 해석 INPUT / OUTPUT
+    analysisIo(rep, doc, r);
+    const kinds = [['factored', '계수하중'], ['factoredEcc', '계수하중(최대편심)'], ['service', '사용하중'], ['eqCollapse', '지진시(붕괴방지)'], ['eqFunction', '지진시(기능수행)']];
+    for (const [kind, title] of kinds) {
+        const list = r.combos.filter(cb => cb.kind === kind && cb.res);
+        if (!list.length) continue;
+        const m = list[0].model || r.model;
+        if (!rep.opts.figures) continue;   // 그림을 넣지 않으면 포락도 계산 생략
+        doc.h2(`단면력도 - ${title} (MAX/MIN)`);
+        try { doc.fig(envDrawing(m, list, 'M', `BMD - ${title}`), `BMD - ${title}`); } catch (e) { doc.note('BMD 오류: ' + e.message); }
+        if (kind === 'factored' || kind === 'eqCollapse') {
+            try { doc.fig(envDrawing(m, list, 'V', `SFD - ${title}`), `SFD - ${title}`); } catch (e) { doc.note('SFD 오류: ' + e.message); }
+        }
+    }
+}
+
+/** 해석 INPUT / OUTPUT (절점·부재·스프링, 사용하중 변위·지반반력) */
+function analysisIo(rep, doc, r) {
     doc.h2('해석 INPUT (절점 · 부재)');
     const m0 = r.model;
     doc.table([['절점', 'x (m)', 'y (m)']], m0.nodes.map((n, i) => [i + 1, num(n.x, 3), num(n.y, 3)]));
@@ -370,18 +393,130 @@ function chAnalysis(rep, doc, x) {
         const q = maxSoilReaction(r);
         if (q.q > 0) doc.eq(`최대 지반반력 q = ${f3(q.q)} kN/m² (${q.name})`);
     }
-    const kinds = [['factored', '계수하중'], ['factoredEcc', '계수하중(최대편심)'], ['service', '사용하중'], ['eqCollapse', '지진시(붕괴방지)'], ['eqFunction', '지진시(기능수행)']];
-    for (const [kind, title] of kinds) {
-        const list = r.combos.filter(cb => cb.kind === kind && cb.res);
-        if (!list.length) continue;
-        const m = list[0].model || r.model;
-        if (!rep.opts.figures) continue;   // 그림을 넣지 않으면 포락도 계산 생략
-        doc.h2(`단면력도 - ${title} (MAX/MIN)`);
-        try { doc.fig(envDrawing(m, list, 'M', `BMD - ${title}`), `BMD - ${title}`); } catch (e) { doc.note('BMD 오류: ' + e.message); }
-        if (kind === 'factored' || kind === 'eqCollapse') {
-            try { doc.fig(envDrawing(m, list, 'V', `SFD - ${title}`), `SFD - ${title}`); } catch (e) { doc.note('SFD 오류: ' + e.message); }
+}
+
+// ── 단면력정리 (한계상태) ──────────────────────────────────────────
+
+/** 외측(구조물 바깥면) 인장이면 부호 − (ACulvert 단면력비교 부호) */
+function outerFace(gid, fk) {
+    if (gid === 'top') return fk === 'U';
+    if (gid === 'bottom') return fk === 'L';
+    if (gid === 'left' || gid === 'right') return fk === 'O';
+    return false;
+}
+
+/** 한계상태 단면력 표 자료: 위치별 { slab: [{g, col, r, M, V, N, h}], wall: [...] } */
+function lsdForceRows(res, state, model) {
+    const byCol = new Map();
+    for (const r of res) { if (!byCol.has(r.colKey)) byCol.set(r.colKey, []); byCol.get(r.colKey).push(r); }
+    const slab = [], wall = [];
+    for (const list of byCol.values()) {
+        const r0 = list[0], col = r0.col;
+        const V = col.Vby && col.Vby[model] != null ? Math.abs(col.Vby[model]) : Math.abs(col.V || 0);
+        const rows = list.filter(r => r.state === state);
+        const row = (r) => ({ r, M: (outerFace(r.gid, r.fk) ? -1 : 1) * r.Mu, V, N: r.Pu, h: r.h, note: r.govBy ? `${r.comb}(${r.govBy})` : '' });
+        if (r0.isSlab) {
+            if (!rows.length) { slab.push({ r: r0, M: 0, V, N: 0, h: r0.h, note: '' }); continue; }
+            slab.push(row(rows.reduce((a, b) => (b.Mu > a.Mu ? b : a))));
+        } else {
+            const mm = rows.filter(r => r.govBy !== '축력 최대');
+            const nm = rows.filter(r => r.govBy === '축력 최대');
+            const out = [];
+            if (nm.length) out.push(row(nm.reduce((a, b) => (b.Pu > a.Pu ? b : a))));
+            if (mm.length) out.push(row(mm.reduce((a, b) => (b.Mu > a.Mu ? b : a))));
+            if (!out.length) out.push({ r: r0, M: 0, V, N: 0, h: r0.h, note: '' });
+            out.forEach((o, i) => { o.first = i === 0; wall.push(o); });
         }
     }
+    return { slab, wall, byCol };
+}
+
+/** 사용한계상태 단면력: 위치별 균열판정 (사용Ⅰ) · 균열검토 (사용Ⅴ), 같은 면 */
+function lsdServiceRows(byCol) {
+    const out = [];
+    for (const list of byCol.values()) {
+        const r0 = list[0], col = r0.col;
+        const ms = col.Ms || { A: 0, B: 0 }, m5 = col.Ms5 || { A: 0, B: 0 };
+        const AB = Math.abs(ms.A || 0) + Math.abs(m5.A || 0) >= Math.abs(ms.B || 0) + Math.abs(m5.B || 0) ? 'A' : 'B';
+        const fk = faceKey(r0.gid, AB);
+        const s = outerFace(r0.gid, fk) ? -1 : 1;
+        out.push({ r: r0, M1: s * Math.abs(ms[AB] || 0), M5: s * Math.abs(m5[AB] || 0), h: Math.max(...list.map(r => r.h)) });
+    }
+    return out;
+}
+
+function chForcesLsd(rep, doc, x) {
+    const res = resOf(rep, x);
+    if (!res.length) { doc.note('단면력 없음: ' + (x.dfError || '해석 결과 없음')); return; }
+    const r = x.df.r;
+    const pos = (q) => `${q.r.pos}`;
+    const figs = (kind, title, keys) => {
+        const list = r.combos.filter(cb => cb.kind === kind && cb.res);
+        if (!list.length || !rep.opts.figures) return;
+        const m = list[0].model || r.model;
+        const nm = { M: '최대 휨 모멘트도 (B.M.D, kN·m)', V: '최대 전단력도 (S.F.D, kN)', N: '최대 축력도 (A.F.D, kN)' };
+        for (const k of keys) {
+            try { doc.fig(envDrawing(m, list, k, `${k === 'M' ? 'BMD' : k === 'V' ? 'SFD' : 'AFD'} - ${title}`), `${nm[k]} - ${title}`); } catch (e) { doc.note('단면력도 오류: ' + e.message); }
+        }
+    };
+    const states = [
+        { state: '극한', title: '극한한계상태', model: '상시', kind: 'factored' },
+        { state: '극단', title: '지진시 (붕괴방지수준)', model: '지진(붕괴)', kind: 'eqCollapse' },
+    ];
+    const data = {};
+    const tableFor = (st, signed) => {
+        const d = lsdForceRows(res, st.state, st.model);
+        data[st.state] = d;
+        const sg = (v) => (signed ? v : Math.abs(v));
+        doc.table([['부재', '위치', '모멘트 (kN·m)', '전단력 (kN)', '축력 (kN)', 'B (mm)', 'H (mm)']],
+            d.slab.map(q => [q.r.member, pos(q), num(sg(q.M), 3), num(q.V, 3), num(q.N, 3), 1000, num(q.h, 0)]));
+        if (d.wall.length) {
+            doc.p('휨압축 단면');
+            doc.table([['부재', '위치', '모멘트 (kN·m)', '전단력 (kN)', '축력 (kN)', 'B (mm)', 'H (mm)', '비고']],
+                d.wall.map(q => [q.r.member, q.first ? pos(q) : '', num(sg(q.M), 3), num(q.V, 3), num(q.N, 3), 1000, num(q.h, 0), q.note]));
+        }
+        return d;
+    };
+    // 1. 극한한계상태
+    doc.h2(`1) ${states[0].title}`);
+    figs('factored', states[0].title, ['M', 'V', 'N']);
+    doc.h3('단면력 정리');
+    tableFor(states[0], false);
+    // 2. 사용한계상태
+    doc.h2('2) 사용한계상태');
+    figs('service', '사용한계상태Ⅰ (균열 판정)', ['M']);
+    figs('serviceV', '사용한계상태Ⅴ (균열 검토)', ['M']);
+    doc.h3('단면력 정리');
+    const sv = lsdServiceRows(data['극한'].byCol);
+    doc.table([['부재', '위치', '균열판정 사용Ⅰ (kN·m)', '균열검토 사용Ⅴ (kN·m)', 'B (mm)', 'H (mm)']],
+        sv.map(q => [q.r.member, q.r.pos, num(Math.abs(q.M1), 3), num(Math.abs(q.M5), 3), 1000, num(q.h, 0)]));
+    // 3. 극단상황 (지진시 붕괴방지)
+    const hasEq = res.some(q => q.state === '극단');
+    if (hasEq) {
+        doc.h2(`3) ${states[1].title}`);
+        figs('eqCollapse', states[1].title, ['M', 'V', 'N']);
+        doc.h3('단면력 정리');
+        tableFor(states[1], false);
+    }
+    // 4. 단면력 비교
+    doc.h2(`${hasEq ? 4 : 3}) 단면력 비교`);
+    doc.h3('하중수정계수 ηi 집계표');
+    doc.table([['하중조합', 'ηD', 'ηR', 'ηI', 'ηi 최대', 'ηi 표준', 'ηi 최소']],
+        ['극한한계상태Ⅰ', ...(hasEq ? ['극단상황한계상태Ⅰ'] : []), '사용한계상태Ⅰ', '사용한계상태Ⅴ'].map(n => [n, 1, 1, 1, 1, 1, 1]));
+    const cmp = (st, label) => {
+        const d = data[st.state];
+        doc.h3(label);
+        doc.table([['부재', '위치', `모멘트 ${st.state === '극단' ? '붕괴' : '2D'}`, ...(st.state === '극단' ? [] : ['모멘트 3D']), `전단력 ${st.state === '극단' ? '붕괴' : '2D'}`, ...(st.state === '극단' ? [] : ['전단력 3D']), '적용 모멘트', '적용 전단력']],
+            d.slab.map(q => [q.r.member, pos(q), num(q.M, 3), ...(st.state === '극단' ? [] : ['-']), num(q.V, 3), ...(st.state === '극단' ? [] : ['-']), num(q.M, 3), num(q.V, 3)]));
+        if (d.wall.length) doc.table([['부재', '위치', '모멘트 (kN·m)', '전단력 (kN)', '축력 (kN)', '폭', '두께', '비고']],
+            d.wall.map(q => [q.r.member, q.first ? pos(q) : '', num(q.M, 3), num(q.V, 3), num(q.N, 3), 1000, num(q.h, 0), q.note]));
+    };
+    cmp(states[0], '극한한계상태');
+    if (hasEq) cmp(states[1], '극단상황한계상태');
+    doc.h3('사용한계상태');
+    doc.table([['부재', '위치', '균열판정 2D', '균열판정 3D', '균열검토 2D', '균열검토 3D', '적용 균열판정', '적용 균열검토']],
+        sv.map(q => [q.r.member, q.r.pos, num(q.M1, 3), '-', num(q.M5, 3), '-', num(q.M1, 3), num(q.M5, 3)]));
+    doc.note('부호 : 구조물 외측면 인장 (−), 내측면 인장 (+). 3D 해석은 하지 않으므로 2D 해석 값을 적용한다. 휨압축 단면은 위치마다 축력 최대·모멘트 최대 조합을 따로 둔다.');
 }
 
 // ── 6. 단면검토 ─────────────────────────────────────────────────────
@@ -1187,7 +1322,75 @@ function chGirder(rep, doc) {
 
 // ── 해석 및 설계 요약 (앞장) ────────────────────────────────────────
 
+/** 한계상태 해석 및 설계 요약 — ACulvert 2025 '해석결과요약' 형식 */
+function chSummaryLsd(rep, doc, x) {
+    const { p, c } = rep;
+    doc.h2('기초 검토');
+    try {
+        const b = bearingCheck(p, c, x.k); x.bear = x.bear || b;
+        if (b.states) doc.table([['구분', 'Qmax (kN/m²)', 'Qa (kN/m²)', '비고']], b.states.map(s => [s.name, num(s.q, 1), num(s.qa, 1), OK(s.ok)]));
+        else doc.table([['구분', 'Qmax (kN/m²)', 'Qa (kN/m²)', '비고']], [['지지력', num(b.qmax, 1), num(b.qa, 1), OK(b.ok)]]);
+    } catch (e) { doc.note('지지력 검토 오류: ' + e.message); }
+    try { const b = buoyancyCheck(p, c, x.k); x.buoy = x.buoy || b; doc.eq(`부력 : Fs = ${f3(b.fs)} ${b.ok ? '≥' : '<'} ${+rep.d.opt.buoyFS > 0 ? rep.d.opt.buoyFS : 1.2}  ∴ ${b.ok ? 'O.K' : 'N.G'}`); } catch { /* 부력 검토 없음 */ }
+    const res = resOf(rep, x);
+    if (!res.length) { doc.note('단면검토 결과 없음: ' + (x.dfError || '해석 결과 없음')); return; }
+    // 단면 휨 설계 (휨부재): 위치·한계상태마다 지배 행
+    const pick = new Map();
+    for (const r of res) {
+        if (r.pm) continue;
+        const k = `${r.colKey}|${r.state}`;
+        if (!pick.has(k) || r.Mu > pick.get(k).Mu) pick.set(k, r);
+    }
+    doc.h2('단면 휨 설계');
+    doc.table([['부재', '위치', '한계상태', 'd (mm)', 'Mu (kN·m)', 'Mr (kN·m)', "req'd As (mm²)", 'BAR', "use'd As (mm²)", 'S.F', '판정']],
+        [...new Set([...pick.values()].map(r => r.colKey))].flatMap(k => ['극한', '극단'].map(st => pick.get(`${k}|${st}`)).filter(Boolean)).map(r => [r.member, r.pos, r.state, num(r.d, 0), num(r.Mu, 1), num(r.phiMn, 1), isFinite(r.AsReq) ? num(r.AsReq, 0) : '단면부족', r.bars, num(r.As, 0), num(r.sf, 2), OK(r.okM && r.okRhoMin && r.okRhoMax)]));
+    // 수평철근
+    try {
+        const hr = horzCheck(p, c, x.bi, horzAtFor(p, c, x.bi), { dia: getHorzSet(c, x.bi).dia.outerWall, layout: x.layout || undefined });
+        doc.h2('수평철근 검토');
+        doc.table([['부재', '위치', '필요철근량 (mm²)', '사용철근량 (mm²)', '비고']], hr.map(r => [r.title, r.label, num(r.req1, 1), num(r.use1, 1), OK(r.ok1 && r.ok2)]));
+    } catch { /* 수평철근 배근 없음 */ }
+    // 전단철근
+    const seen = new Set(), shRows = [];
+    for (const r of res) {
+        if (!r.shear || seen.has(r.colKey)) continue;
+        seen.add(r.colKey);
+        const s = r.shear, sh = s.sh || {};
+        shRows.push([r.member, r.pos, s.state || r.state, num((sh.Vcd || 0) / 1e3, 1), s.needBar && s.bar ? num(sh.Vsd / 1e3, 1) : '-', num(s.Vu, 1),
+            s.needBar && s.bar ? f5(sh.rhoVMin) : '-', s.needBar && s.bar ? f5(s.rhoV) : '-', s.chkGap ? f0(s.sMax) : '-', s.chkGap ? f0(s.bar.spacing) : '-', OK(s.ok)]);
+    }
+    if (shRows.length) {
+        doc.h2('전단철근 검토');
+        doc.table([['부재', '위치', '한계상태', 'Vcd (kN)', 'Vsd (kN)', 'Vu (kN)', 'ρv,min', 'ρv,use', 'S_max (mm)', 'S (mm)', '비고']], shRows);
+    }
+    // 사용성
+    const crSeen = new Set(), crRows = [];
+    for (const r of res) {
+        if (!r.cr || !r.cr.lsd) continue;
+        const k = `${r.colKey}|${r.fk}`;
+        if (crSeen.has(k)) continue;
+        crSeen.add(k);
+        const cr = r.cr;
+        crRows.push([r.member, r.pos, r.face, cr.cracked ? '균열' : '비균열', num(r.d, 0), num(r.Ms5 || r.Ms, 2), cr.minAs ? num(cr.minAs.AsMin, 1) : '-', cr.minAs ? num(r.As, 0) : '-',
+            cr.ind ? num(cr.ind.fsMax, 0) : '-', cr.ind ? num(cr.ind.fs, 1) : '-', OK(cr.ok)]);
+    }
+    if (crRows.length) {
+        doc.h2('사용성 검토 (균열)');
+        doc.table([['부재', '위치', '인장면', '균열', 'd (mm)', 'M (kN·m)', 'As,min', 'As,use', 'fs,max', 'fs', '비고']], crRows);
+    }
+    // 휨압축
+    const pmRows = res.filter(r => r.pm).map(r => [r.member, r.pos, r.face, `${r.state}한계`, `${r.comb || '-'}${r.govBy ? ` (${r.govBy})` : ''}`,
+        num(r.pm.Pn / 1e3, 1), num(r.Pu, 1), num(r.Pu > 0 ? r.pm.Pn / 1e3 / r.Pu : Infinity, 3), OK(r.okM && r.okRhoMin && r.okRhoMax)]);
+    if (pmRows.length) {
+        doc.h2('휨압축 검토');
+        doc.table([['부재', '위치', '인장면', '한계상태', '하중조합', 'Pn (kN)', 'Pu (kN)', '안전도', '비고']], pmRows);
+    }
+    const nNG = res.filter(r => !r.okM || !r.okRhoMin || !r.okRhoMax || (r.shear && !r.shear.ok) || (r.cr && !r.cr.ok)).length;
+    doc.p(nNG ? `단면검토 N.G ${nNG} 개소` : '단면검토 전 위치 O.K');
+}
+
 function chSummary(rep, doc, x) {
+    if (isLsd(rep.d)) { chSummaryLsd(rep, doc, x); return; }
     const { p, c } = rep;
     doc.h2('기초 및 부력');
     const rows = [];
@@ -1482,6 +1685,7 @@ function chApproach(rep, doc) {
         let r;
         try { r = approachCheck(rep.p, rep.c, i); } catch (e) { doc.note('접속슬래브 검토 오류: ' + e.message); return; }
         if (!r) { doc.note('배근 입력 없음'); return; }
+        if (r.lsd) { approachLsdBlocks(rep, doc, r, i); return; }
         doc.h3('지간 및 하중 산정');
         doc.eq(`접속판 길이(교축방향)의 70% 를 지간으로 하는 단순보 : Lp = 0.7 × ${f3(r.Ltot)} / sin θ (= ${f4(r.ang)}) = ${f3(r.L)} m`);
         doc.eq(`두께 t = ${f0(r.t)} mm, d = ${f1(r.d)} mm, 노면 ~ 접속판 상면 깊이 D = ${f3(r.D)} m`);
@@ -1522,6 +1726,84 @@ function chApproach(rep, doc) {
 
 // ── 노출등급 (한계상태설계법, L-7) ─────────────────────────────────
 
+/** 참고문헌 (한계상태설계법) */
+function chRefs(rep, doc) {
+    doc.table([['번호', '기준', '내용']], [
+        [1, 'KDS 24 10 11', '교량 설계 일반사항 (한계상태설계법) — 한계상태·하중수정계수'],
+        [2, 'KDS 24 12 11', '교량 설계하중조합 (한계상태설계법) — 하중계수·하중조합'],
+        [3, 'KDS 24 12 21', '교량 설계하중 (한계상태설계법) — KL-510 활하중·충격·토압'],
+        [4, 'KDS 24 14 21', '콘크리트교 설계기준 (한계상태설계법) — 휨·전단·사용성·노출등급·스트럿-타이 모델'],
+        [5, 'KDS 44 90 00', '도로 배수시설 및 암거 설계기준 — 암거 하중·구조해석'],
+        [6, 'KDS 17 10 00', '내진설계 일반 — 응답변위법·지반 분류·설계응답스펙트럼'],
+        [7, 'KDS 11 50 15', '얕은기초 설계기준 — 직접기초 지지력'],
+    ]);
+}
+
+/** 한계상태 접속슬래브 — ACulvert 2025 '접속슬래브 좌측부 검토' 형식 */
+function approachLsdBlocks(rep, doc, r, i) {
+    const m = r.m, ph = r.phi, F = r.F;
+    const fy = m.fy, bar = r.r.main.bottom;
+    const H = (s) => hText(s, fy);
+    doc.h3('1) 지간 및 하중 산정');
+    doc.eq(`① 설계조건 : 접속판 길이(교축방향)의 70% 를 지간으로 하는 단순보 — Lp = 0.7 × ${f3(r.Ltot)} / sin θ (= ${f4(r.ang)}) = ${f3(r.L)} m`);
+    doc.eq(`W1 = γc × t = ${f3(r.W2)} kN/m² (접속판의 자중, DC)`);
+    doc.eq(`W2 = ${r.pave.label} ${f3(r.pave.q)}${r.fillT > 0 ? ` + ${f3(r.gFill)} × ${f3(r.fillT)}` : ''} = ${f3(r.W1)} kN/m² (접속판의 포장·흙, DW)`);
+    doc.eq(`② 고정하중 : Vd1 = W1·(Lp/2 − x) = ${f3(r.Vd1)} kN/m, Md1 = W1·Lp²/8 = ${f3(r.Md1)} kN·m,  Vd2 = ${f3(r.Vd2)} kN/m, Md2 = W2·Lp²/8 = ${f3(r.Md2)} kN·m`);
+    doc.eq(`③ 활하중 (KL-510, 충격계수 i = ${f2(r.imp)}) : Ps = 2 × ${r.P} × (1 + i) / [3 × (0.2 + 2D)] = 2 × ${r.P} × ${f3(1 + r.imp)} / [3 × (0.2 + 2 × ${f3((r.Le - 0.2) / 2)})] = ${f3(r.Ps)} kN/m²`);
+    doc.eq(`Le = min(0.2 + 2D, Lp) = ${f3(Math.min(r.Le, r.L))} m,  Vl = ${f3(r.VL)} kN/m,  Ml = Ps·Le·(2Lp − Le)/8 = ${f3(r.ML)} kN·m  (전단 위치 ${r.shPos}, x = ${f3(r.xV)} m)`);
+    doc.eq(`④ 극한한계상태 ST1NB01 = ${f2(F.DC)}DC + ${f2(F.DW)}DW + ${f2(F.LL)}LL, ηi = 1.00 : Vu = ${f3(r.Vu)} kN,  Mu = (${f2(F.DC)} × ${f3(r.Md1)} + ${f2(F.DW)} × ${f3(r.Md2)} + ${f2(F.LL)} × ${f3(r.ML)}) = ${f3(r.Mu)} kN·m`);
+    doc.eq(`사용한계상태(검토) SE5NB01 = DC + DW : V = ${f3(r.Vs5)} kN, M = ${f3(r.Ms5)} kN·m,  사용한계상태(판정) SE1NB01 = DC + DW + LL : V = ${f3(r.Vs)} kN, M = ${f3(r.Ms)} kN·m`);
+    doc.h3('2) 단면력 검토 (극한한계상태)');
+    doc.eq(`fck = ${m.fck} MPa, fy = ${fy} MPa, φc = ${f2(ph.c)}, φs = ${f2(ph.s)}, εcu = ${f4(m.ecu)}, α = ${f2(m.alpha)}, β = ${f2(m.beta)}`);
+    doc.table([['B (mm)', 'H (mm)', 'd (mm)', '피복 (mm)', 'Mu (kN·m)', 'Vu (kN)']], [[1000, num(r.t, 0), num(r.d, 1), num(r.t - r.d, 1), num(r.Mu, 3), num(r.Vu, 3)]]);
+    const fl = r.flex;
+    doc.eq(`필요철근량 : β·φs²·fy²/(α·φc·0.85·fck·b)·As² − φs·fy·d·As + Mu = 0 → As,req = ${isFinite(r.AsReq) ? f3(r.AsReq) : '단면부족'} mm²`);
+    doc.eq(`사용철근 : ${H(`${bar.dia} @${bar.ctc}`)} → As = ${f1(r.As)} mm² (사용률 ${isFinite(r.AsReq) ? f3(r.As / r.AsReq) : '-'})`);
+    doc.eq(`As,min = min[max(0.25√fck/fy, 1.4/fy)·b·d = ${f1(fl.rhoMin * 1000 * r.d)}, 4/3·As,req = ${isFinite(r.AsReq) ? f1(4 / 3 * r.AsReq) : '-'}] = ${f1(r.AsMin)} mm² ${r.As >= r.AsMin - 1e-6 ? '≤' : '>'} As,use,  As,max = 0.04bd = ${f1(0.04 * 1000 * r.d)} mm²  ∴ ${fl.okRho ? 'O.K' : 'N.G'}`);
+    doc.eq(`c = φs·As·fy/(α·φc·0.85·fck·b) = ${f1(fl.c)} mm ${fl.okC ? '≤' : '>'} c_max = (εcu/0.0033 − 0.6)·d = ${f1(fl.cMax)} mm,  εs = ${f4(fl.es)} ${fl.okEs ? '≥' : '<'} εyd = ${f4(fl.eyd)}`);
+    doc.eq(`Mr = As·φs·fy·(d − β·c) = ${f3(r.Mr)} kN·m ${fl.ok ? '≥' : '<'} Mu = ${f3(r.Mu)} kN·m  (Ratio ${f3(r.Mr / r.Mu)})`);
+    const sh = r.shear;
+    doc.eq(`전단 : Vcd = [0.85·φc·k·(ρ·fck)^(1/3) + 0.15fn]·b·d = ${f0(sh.Vcd1)} N (k = ${f3(sh.k)}, ρ = ${f5(sh.rho)}),  Vcd,min = (0.4·φc·fctk + 0.15fn)·b·d = ${f0(sh.VcdMin)} N`);
+    doc.eq(sh.needBar
+        ? `Vcd = ${f3(sh.phiVc)} kN < Vu = ${f3(r.Vu)} kN → 전단철근 ${sh.Av ? `Vsd = ${f3(sh.Vsd / 1e3)} kN, Vsd,max = ${f3(sh.VsdMax / 1e3)} kN` : '배치 없음'}  ∴ ${sh.ok ? 'O.K' : 'N.G'}`
+        : `Vcd = ${f3(sh.phiVc)} kN ≥ Vu = ${f3(r.Vu)} kN  ∴ 전단보강 불필요`);
+    const t = r.temp;
+    doc.eq(`건조수축 및 온도철근 [KDS 24 14 21 4.6.15] : As ≥ 0.75Ag/fy = 0.75 × ${f0(r.t * 1000)} / ${fy} = ${f1(t.req)} mm² — 수평방향 ${H(`${r.r.horz.top.dia} @${r.r.horz.top.ctc} + ${r.r.horz.bottom.dia} @${r.r.horz.bottom.ctc}`)} = ${f1(t.horz)} mm², 수직방향 ${f1(t.vert)} mm²  ∴ ${t.ok ? 'O.K' : 'N.G'}`);
+    const c = r.crack;
+    if (c) {
+        doc.h3('3) 사용성 검토');
+        doc.eq(`설계등급 E : 균열 판정 사용한계상태Ⅰ, 균열폭 검토 사용한계상태Ⅴ, 한계균열폭 ${c.wk} mm`);
+        doc.eq(`ft = M/(b·h²/6) = ${f3(r.Ms)} × 10⁶ / (1000 × ${f0(r.t)}² / 6) = ${f3(c.ft)} MPa ${c.cracked ? '≥' : '<'} fctk = ${f3(c.fctk)} MPa → ${c.cracked ? '균열 단면' : '비균열 단면이므로 균열검토 생략하며 응력만 검토'}`);
+        if (c.cracked) {
+            doc.eq(`fc (사용Ⅰ) = ${f3(c.st1.fc)} ≤ ${f1(c.fcLim1)}, fc (사용Ⅴ) = ${f3(c.st5.fc)} ≤ ${f1(c.fcLim5)}, fs = ${f3(c.st1.fs)} ≤ ${f1(c.fsLim)} MPa`);
+            if (c.minAs) doc.eq(`As,min = kc·k·Act·fctm/fy = ${f1(c.minAs.AsMin)} mm² ${c.minAs.ok ? '≤' : '>'} ${f1(r.As)} mm²,  간접 균열 fs,max = ${f0(c.ind.fsMax)} ${c.ind.ok ? '≥' : '<'} fs = ${f1(c.ind.fs)} MPa`);
+        } else {
+            doc.eq(`n = ${c.n}, c = ${f1(c.st1.c)} mm, I = ${f0(c.st1.I)} mm⁴ → fc = M·c/I = ${f3(c.st1.fc)} MPa ≤ ${f1(c.fcLim1)} (0.60fck),  fs = n·M·(d − c)/I = ${f3(c.st1.fs)} MPa ≤ ${f1(c.fsLim)} (0.80fy)`);
+        }
+        doc.blocks.push({ t: 'eqk', text: `☞ 사용성 ${c.ok ? 'O.K' : 'N.G'}` });
+    }
+    doc.table([['검토', '발생', '저항', '판정']], [
+        ['휨', num(r.Mu, 3), num(r.Mr, 3), OK(fl.ok)],
+        ['철근량', num(r.As, 1), `${f1(r.AsMin)} ~ ${f1(0.04 * 1000 * r.d)}`, OK(fl.okRho)],
+        ['전단', num(r.Vu, 3), num(sh.phiVn, 3), OK(sh.ok)],
+        ['사용성', c ? `ft ${f3(c.ft)}` : '-', c ? `fctk ${f3(c.fctk)}` : '-', c ? OK(c.ok) : '-'],
+        ['수축·온도철근', num(t.req, 1), num(Math.min(t.horz, t.vert), 1), OK(t.ok)],
+        ['받침 지압', `${f3(r.bearing.fb)} MPa`, `${f3(r.bearing.fbAllow)} MPa`, OK(r.bearing.ok)],
+    ]);
+    let bk = null;
+    try { bk = bracketCheck(rep.p, rep.c, i); } catch (e) { doc.note('브래킷 설계 오류: ' + e.message); }
+    if (bk) {
+        doc.h3(`4) 받침부 설계 — ${bk.side === 'L' ? '좌측' : '우측'} 브래킷`);
+        doc.eq(`작용하중 : Vu = ${f2(F.DC)} × ${f3(r.W2 * r.L / 2)} + ${f2(F.DW)} × ${f3(r.W1 * r.L / 2)} + ${f2(F.LL)} × ${f3((r.bearing.R - F.DC * r.W2 * r.L / 2 - F.DW * r.W1 * r.L / 2) / F.LL)} = ${f3(r.bearing.R)} kN (지점 반력, x = 0)`);
+        doc.note('※ 브래킷은 아직 콘크리트구조설계기준 브래킷 식으로 검토합니다 (ACulvert 는 스트럿-타이 모델).');
+        for (const l of bk.lines) doc.eq(l);
+        doc.table([['검토', '판정']], [
+            ['a/d ≤ 1 (브래킷)', OK(bk.ok.ad)], ['외단깊이 ≥ 0.5d', OK(bk.ok.outer)], ['φVn,max ≥ Vu', OK(bk.ok.Vn)],
+            ['주인장철근 As', OK(bk.ok.As)], ['폐합스터럽 Ah', OK(bk.ok.Ah)],
+        ]);
+    }
+}
+
 function chExposure(rep, doc, x) {
     const ex = exposureCheck(rep.p, rep.c, x.bi);
     const R = ex.rows;
@@ -1550,7 +1832,7 @@ function chExposure(rep, doc, x) {
     doc.table([['부재', '설계등급', '영(0)응력 한계상태', '균열폭 한계상태', '표면 한계 균열폭 (mm)']], R.map(r => [r.name, r.grade, r.zero, r.crack, r.wk == null ? '-' : f1(r.wk)]));
 }
 
-const BUILDERS = { stm: chStm, exposure: chExposure, summary: chSummary, joint: chJoint, approach: chApproach, design: chDesign, section: chSection, loads: chLoads, combos: chCombos, analysis: chAnalysis, members: chMembers, service: chService, buoy: chBuoy, found: chFound, horz: chHorz, girder: chGirder };
+const BUILDERS = { forces: chForcesLsd, refs: chRefs, stm: chStm, exposure: chExposure, summary: chSummary, joint: chJoint, approach: chApproach, design: chDesign, section: chSection, loads: chLoads, combos: chCombos, analysis: chAnalysis, members: chMembers, service: chService, buoy: chBuoy, found: chFound, horz: chHorz, girder: chGirder };
 
 // ── 메인 ─────────────────────────────────────────────────────────────
 

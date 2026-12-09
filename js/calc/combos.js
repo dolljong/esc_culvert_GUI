@@ -148,6 +148,7 @@ const RL = (name, DC, DW, EH, EV, LL, LS, WA, TU, EQ, gw) => {
  * 한계상태설계법 기본 조합 (KDS 24 12 11 표 2.3-1·2, ACulvert 2025 s2k 와 같은 행).
  * 극한Ⅰ: γP 최대/최소 (DC 1.25/0.90, DW 1.50/0.65, EH 1.35/0.90, EV 1.30/0.90), LL·LS 1.80.
  * 수압(WA)은 ACulvert 처럼 DC 와 같은 계수 — KDS 표의 WA 1.0 과 다르다 (계획서 '확인 필요').
+ * 사용Ⅴ (SE5): DC + DW + EH + EV, 수압 제외 (ACulvert SE5WB01 — 지하수는 수중 토압·연직토압 케이스로만).
  * 극단Ⅰ: 고정하중 1.0 + 지진 1.0, 정적 수평토압·활하중 제외 (ACulvert EX1NL01 …).
  */
 export function defaultTablesLsd() {
@@ -167,7 +168,7 @@ export function defaultTablesLsd() {
         factored: [...ult(false), ...ult(true)],
         factoredEcc: [],
         service: [RL('SE1-1', 1, 1, 1, 1, 1, 1, 0, 0, 0, false), RL('SE1-2', 1, 1, 1, 1, 1, 1, 1, 0, 0, true)],
-        serviceV: [RL('SE5-1', 1, 1, 1, 1, 0, 0, 0, 0, 0, false), RL('SE5-2', 1, 1, 1, 1, 0, 0, 1, 0, 0, true)],
+        serviceV: [RL('SE5-1', 1, 1, 1, 1, 0, 0, 0, 0, 0, false), RL('SE5-2', 1, 1, 1, 1, 0, 0, 0, 0, 0, true)],
         eqCollapse: ext(),
         eqFunction: ext(),
     };
