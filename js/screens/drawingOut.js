@@ -18,7 +18,7 @@ import { drawingToSvg } from '../draw/svgExport.js';
 import { TITLE_FIELD_ROWS } from '../draw/titleBlock.js';
 import {
     listSheets, flatSheets, combineSheets, scaledSheet, drawingSettings, deepMerge,
-    defaultGeneralSettings, defaultCulvertDrawing, SETTINGS_UI, SCALES, CATEGORIES,
+    defaultGeneralSettings, defaultCulvertDrawing, SETTINGS_UI, SCALES, CATEGORIES, sheetEditKey, getSheetEdit,
 } from '../calc/sheets.js';
 
 const MAX_FILES = 20;
@@ -373,6 +373,62 @@ function printSheet(ctx) {
     setTimeout(() => { try { w.print(); } catch { /* 취소 */ } }, 400);
 }
 
+// ── 도면 편집 (P4-6): 뷰 이동 · 노트 ─────────────────────────────────
+
+function editDialog(ctx) {
+    const { flat } = sheetList(ctx.p);
+    const it = flat[curIndex(ctx)];
+    const d = it ? build(it) : null;
+    if (!it || !d) { alertBox('편집할 도면이 없습니다.'); return; }
+    if (!d.views) { alertBox('이 도면(상세·재료표 전용 시트)은 뷰 이동·노트 편집을 지원하지 않습니다.'); return; }
+    const ed = getSheetEdit(ctx.p, it.ci, it.title);
+    const num = (v, w = 60) => { const e = h('input', { type: 'number', step: '1', style: { width: w + 'px' } }); e.value = v; return e; };
+    const body = h('div', { style: { fontSize: '12px' } });
+    body.appendChild(h('div', { class: 'note', style: { color: '#333' } }, `${it.no} : ${it.title} — 단위 용지 mm (오른쪽 +, 위쪽 +). 용지 ${d.sheetSize ? `${d.sheetSize.w} × ${d.sheetSize.h}` : ''}`));
+    body.appendChild(h('div', { style: { fontWeight: 'bold', marginTop: '6px' } }, '뷰 이동'));
+    const mvRows = d.views.map(v => {
+        const cur = ed.moves[v.key] || [0, 0];
+        const dx = num(cur[0]), dy = num(cur[1]);
+        body.appendChild(h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center', margin: '2px 0' } }, [
+            h('span', { style: { width: '260px', overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' } }, v.key),
+            'ΔX ', dx, ' ΔY ', dy,
+            h('span', { style: { color: '#777' } }, `(지금 위치 ${Math.round(v.x)}, ${Math.round(v.y)} · 크기 ${Math.round(v.w)} × ${Math.round(v.h)})`),
+        ]));
+        return { key: v.key, dx, dy };
+    });
+    body.appendChild(h('div', { style: { fontWeight: 'bold', marginTop: '8px' } }, '노트 (여러 줄 가능)'));
+    const noteBox = h('div');
+    body.appendChild(noteBox);
+    const noteRows = [];
+    const addNote = (nt) => {
+        const tx = h('textarea', { rows: 2, style: { width: '420px' } }); tx.value = nt.text || '';
+        const x = num(nt.x ?? 30), y = num(nt.y ?? 60), hh = num(nt.h ?? 3, 46);
+        const row = h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center', margin: '3px 0' } }, [tx, 'X ', x, ' Y ', y, ' 글자높이 ', hh]);
+        const rec = { tx, x, y, hh, row, dead: false };
+        row.appendChild(button('삭제', () => { rec.dead = true; row.remove(); }));
+        noteBox.appendChild(row);
+        noteRows.push(rec);
+    };
+    ed.notes.forEach(addNote);
+    body.appendChild(button('노트 추가', () => addNote({})));
+    modal({
+        title: '도면 편집', width: 900, height: 600, body,
+        buttons: [
+            { text: '이 도면 편집 지우기', onClick: () => { store.set(`output.drawing.edits.${sheetEditKey(it.ci, it.title)}`, { moves: {}, notes: [] }); ctx.rerender(); ctx.redraw(); } },
+            { text: '취소' },
+            { text: '적용', primary: true, onClick: () => {
+                const moves = {};
+                for (const r of mvRows) { const a = +r.dx.value || 0, b = +r.dy.value || 0; if (a || b) moves[r.key] = [a, b]; }
+                const notes = noteRows.filter(r => !r.dead && r.tx.value.trim()).map(r => ({ text: r.tx.value, x: +r.x.value || 0, y: +r.y.value || 0, h: +r.hh.value || 3 }));
+                const all = clone((ctx.p.output && ctx.p.output.drawing && ctx.p.output.drawing.edits) || {});
+                all[sheetEditKey(it.ci, it.title)] = { moves, notes };
+                store.set('output.drawing.edits', all);
+                ctx.rerender(); ctx.redraw();
+            } },
+        ],
+    });
+}
+
 // ── 화면 ─────────────────────────────────────────────────────────────
 
 export default {
@@ -446,6 +502,7 @@ export default {
             ui.key = null; ui.idx = 0;
             ctx.setHint('도면을 초기화했습니다. (Ctrl+Z 로 취소)');
         }));
+        el.appendChild(button('도면 편집', () => editDialog(ctx), { title: '현재 도면의 뷰 이동, 노트 추가' }));
         el.appendChild(button('도면 출력', () => exportDialog(ctx), { cls: 'primary', title: 'DXF 파일 저장' }));
         el.appendChild(button('인쇄', () => printSheet(ctx), { title: '현재 도면 인쇄 (새 창)' }));
     },

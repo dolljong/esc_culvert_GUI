@@ -260,4 +260,22 @@ if (fs.existsSync(a371)) {
     chk(!!a, '1Cycle 이음 교대 표현 뷰');
     chk(g1.includes('시공이음상세'), '표준단면도 시공이음 지시 (P3-3)');
 }
+// P4-6: 도면 편집 — 뷰 이동·노트
+{
+    const p = M.normalizeProject(M.exampleProject());
+    store.replace(p);
+    const find = () => SH.flatSheets(SH.listSheets(store.project)).find(x => /일반도\(1\)/.test(x.title));
+    const it = find();
+    const d0 = it.build();
+    const v0 = d0.views.find(v => v.title === '표준단면도');
+    const t0 = d0.entities.find(e => e.type === 'text' && e.str === '표준단면도');
+    store.set('output.drawing.edits', { [SH.sheetEditKey(it.ci, it.title)]: { moves: { 표준단면도: [15, -20] }, notes: [{ text: '추가 노트\n둘째 줄', x: 40, y: 80, h: 3 }] } });
+    const d1 = find().build();
+    const v1 = d1.views.find(v => v.title === '표준단면도');
+    const t1 = d1.entities.find(e => e.type === 'text' && e.str === '표준단면도');
+    chk(v0 && v1 && Math.abs(v1.x - v0.x - 15) < 1e-6 && Math.abs(v1.y - v0.y + 20) < 1e-6 && Math.abs(t1.x - t0.x - 15) < 1e-6 && Math.abs(t1.y - t0.y + 20) < 1e-6, '뷰 이동 (ΔX 15, ΔY −20)');
+    const nt = d1.entities.filter(e => e.type === 'text' && e.layer === 'NOTE' && /추가 노트|둘째 줄/.test(e.str));
+    chk(nt.length === 2 && nt[0].x === 40 && nt[0].y === 80 && nt[1].y < 80, '노트 2줄 (용지 좌표)');
+    chk(d1.views.every(v => v.key) && new Set(d1.views.map(v => v.key)).size === d1.views.length, `뷰 키 중복 없음 (${d1.views.length}개)`);
+}
 console.log(`${n}건 중 실패 ${fail}`);

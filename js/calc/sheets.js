@@ -388,7 +388,17 @@ function tryLayoutGroups(items, area, gap) {
 }
 
 /** 뷰들을 영역에 배치 (넘치면 축척을 한 단계씩 키운다) 하고 시트에 합친다 */
-function packViews(sheet, area, views, G) {
+/**
+ * 도면 편집 (P4-6): 시트별 뷰 이동·노트. project.output.drawing.edits[`${ci}|${시트 제목}`] =
+ *   { moves: { [뷰 키]: [dx, dy] }, notes: [{ text, x, y, h }] }   (용지 mm, y 는 위쪽 +. 뷰 키 = 뷰 제목, 같은 제목이 여럿이면 '제목#2' …)
+ */
+export function sheetEditKey(ci, title) { return `${ci}|${title}`; }
+export function getSheetEdit(p, ci, title) {
+    const e = p && p.output && p.output.drawing && p.output.drawing.edits && p.output.drawing.edits[sheetEditKey(ci, title)];
+    return { moves: { ...((e && e.moves) || {}) }, notes: [...((e && e.notes) || [])] };
+}
+
+function packViews(sheet, area, views, G, moves = null) {
     views = views.filter(v => v && v.d && v.d.entities.length);
     if (!views.length) return [];
     const gap = 10;
@@ -414,10 +424,18 @@ function packViews(sheet, area, views, G) {
         }
         placed.overflow = true;
     }
+    const seen = new Map();
     for (const it of placed) {
         const v = it.v;
         const bb = v._bb;
         if (!bb) continue;
+        // 뷰 키 (편집용) 와 사용자 이동
+        const base = v.title || '(제목 없음)';
+        const nth = (seen.get(base) || 0) + 1;
+        seen.set(base, nth);
+        it.key = nth > 1 ? `${base}#${nth}` : base;
+        const mv = moves && moves[it.key];
+        if (mv) { it.x += n0(mv[0]); it.yTop += n0(mv[1]); }
         const s = 1 / v.scale;
         const top = it.yTop - (v.title ? TITLE_H : 0);
         sheet.merge(v._src, it.x - bb.minX * s, top - bb.maxY * s, s);
@@ -467,7 +485,14 @@ function composeSheet(p, c, S, meta, views) {
         site: info.siteName, name1: c.name, number: meta.number, date: today(), fields: G.fields, dgk: G.dgk,
         fileName: meta.fileName || '', scaleText: '',
     });
-    const placed = packViews(d, fr.area, vs, G);
+    const ed = getSheetEdit(p, (p.culverts || []).indexOf(c), meta.title);
+    const placed = packViews(d, fr.area, vs, G, ed.moves);
+    for (const nt of ed.notes) {
+        const lines = String(nt.text || '').split('\n');
+        const hh = n0(nt.h) || 3;
+        lines.forEach((ln, i) => { if (ln) d.text(n0(nt.x), n0(nt.y) - i * hh * 1.6, ln, { color: COLOR.GREEN, h: hh, align: 'left', valign: 'top', layer: 'NOTE' }); });
+    }
+    d.views = placed.map(it => ({ key: it.key, title: it.v.title || '', x: it.x, y: it.yTop, w: it.w, h: it.h }));
     const rep = sheetRepScale(placed);
     // 축척 칸 (표제란) 다시 쓰기: 시트 대표 축척 하나 (용지 면적이 가장 큰 뷰들의 축척, ACulvert 도곽 ×축척)
     const sc = rep ? `S=1:${rep}` : 'NONE';
