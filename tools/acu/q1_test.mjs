@@ -1,4 +1,4 @@
-// Q-1 여러 암거 총괄 집계표 (quantitiesAll), Q-2 신구접합, Q-3 누락 공종: 수로암거 4개소 .acu 를 한 프로젝트로 모아 열·합계·강종표·Excel 확인
+// Q-1 여러 암거 총괄 집계표 (quantitiesAll), Q-2 신구접합, Q-3 누락 공종, Q-4 규칙 옵션: 수로암거 4개소 .acu 를 한 프로젝트로 모아 열·합계·강종표·Excel 확인
 // node tools/acu/q1_test.mjs   (aculvert/ 샘플이 없으면 예제 2개 암거로)
 globalThis.localStorage = globalThis.localStorage || { getItem: () => null, setItem() {}, removeItem() {} };
 import fs from 'fs';
@@ -88,6 +88,24 @@ chk((xml.match(/<Worksheet /g) || []).length === 3 && !/undefined|NaN/.test(xml)
     const a3 = Q.quantitiesAll(store.project).sheet('m-general').items;
     const hd = a3.find(it => it.group === '표면강화제'), cj = a3.find(it => it.group === '시공이음 면정리');
     chk(hd && cj && hd.vals.every((v, k) => Math.abs(v - cj.vals[k]) < 1e-9), `표면강화제 (선택) ${hd ? hd.total.toFixed(3) : '-'} = 시공이음 면정리`);
+}
+// Q-4 규칙 옵션 (ACulvert 수로암거): 동바리 헌치 공제, 마구리 한 번, 다웰바 ROUNDUP, 스페이서 수직/수평
+if (P.culverts.length === 4) {
+    const gen = { shoreHaunch: true, jointFormOnce: true, dowelRule: 'ROUNDUP(L/ctc)', spacerRule: '수직/수평' };
+    const p4 = JSON.parse(JSON.stringify(P));
+    p4.output = { ...(p4.output || {}), quantity: { byCulvert: Object.fromEntries(P.culverts.map((_, i) => [i, { general: gen }])) } };
+    store.replace(M.normalizeProject(p4));
+    const a4 = Q.quantitiesAll(store.project).sheet('m-general').items;
+    const v = (grp, spec, k) => (a4.find(it => it.group === grp && (!spec || it.spec === spec)) || { vals: [] }).vals[k];
+    const rel = (a, b, t) => a != null && Math.abs(a - b) <= Math.abs(b) * t;
+    chk(rel(v('동바리', null, 1), 94.62, 0.002) && rel(v('동바리', null, 0), 76.25, 0.002), `동바리 헌치 공제 371 ${v('동바리', null, 1)?.toFixed(3)} (94.62), 237 ${v('동바리', null, 0)?.toFixed(3)} (76.25)`);
+    chk(rel(v('스페이서', '수직용', 1), 233.5, 0.002) && rel(v('스페이서', '수평용', 1), 96.8, 0.002) && rel(v('스페이서', '수직용', 2), 692.1, 0.002) && rel(v('스페이서', '수평용', 2), 244.6, 0.002),
+        `스페이서 수직/수평 371 ${v('스페이서', '수직용', 1)?.toFixed(2)}/${v('스페이서', '수평용', 1)?.toFixed(2)} (233.5/96.8), 577 ${v('스페이서', '수직용', 2)?.toFixed(2)}/${v('스페이서', '수평용', 2)?.toFixed(2)} (구체 692.1/244.6)`);
+    const q1 = Q.quantities(store.project, { ci: 1 });
+    const ends = [0, 1].map(bi => q1.sheet(`g-b${bi}`).items.filter(it => it.group === '거푸집').flatMap(it => it.caps).filter(c => /단부 마구리/.test(c.cap)).reduce((s, c) => s + c.lines.reduce((a, l) => a + l.value, 0), 0));
+    chk(Math.abs(ends[0] - 2 * ends[1]) < 1e-6 && ends[1] > 0, `마구리 한 번: 블럭1 ${ends[0].toFixed(3)} (시점+이음), 블럭2 ${ends[1].toFixed(3)} (종점)`);
+    const dw = q1.sheet('g-b0').items.find(it => it.group === '다웰바');
+    chk(dw && dw.caps.some(c => /하부슬래브/.test(c.cap) && c.lines[0].value === 18), '다웰바 ROUNDUP(2.6 / 0.15) = 18');
 }
 console.log(`${n}건 중 실패 ${fail}`);
 process.exit(fail ? 1 : 0);

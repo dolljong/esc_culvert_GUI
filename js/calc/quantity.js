@@ -38,6 +38,8 @@ const m = (mm) => f3(mm / K);
 
 // ── 옵션 ─────────────────────────────────────────────────────────────
 
+export const DOWEL_RULES = ['INT(L/ctc)+1', 'ROUNDUP(L/ctc)'];
+export const SPACER_RULES = ['벽체/슬래브', '수직/수평'];
 export const BASIS = ['일반수량 산출기준', '실적수량 산출기준'];
 export const REBAR_MODES = ['철근직경별로 구분하여 집계', '가공조립별로 구분하여 집계'];
 export const ASSEMBLY = ['보통', '복잡', '매우복잡'];
@@ -92,7 +94,11 @@ export function defaultQuantityOptions() {
         general: {
             shore: '강관', scaffold: '강관', scaffoldDeduct: 500,
             waterstop: '230 x 9.5', sealant: '20 x 25', styro: 20,
-            oldJoint: 0, styroOld: 10, sheetWp: 'T=2mm', sheetWpW: 400,   // 신구접합(기존 암거와 연결) 개소·스티로폼 두께·시트방수 규격·폭(mm)
+            oldJoint: 0, styroOld: 10, sheetWp: 'T=2mm', sheetWpW: 400,
+            shoreHaunch: false,         // 동바리 헌치 공제 (ACulvert 2025: 내공 단면적 x L, 부체#3 은 공제 안 함)
+            jointFormOnce: false,       // 신축이음 마구리 거푸집 한 번만 (이음부 1 + 시점·종점, ACulvert)
+            dowelRule: 'INT(L/ctc)+1',  // 다웰바 개수 'INT(L/ctc)+1' | 'ROUNDUP(L/ctc)' (ACulvert 수로암거)
+            spacerRule: '벽체/슬래브',   // 스페이서 구분 '벽체/슬래브' | '수직/수평' (ACulvert 수로암거)   // 신구접합(기존 암거와 연결) 개소·스티로폼 두께·시트방수 규격·폭(mm)
             assembly: { body: '복잡', approach: '복잡', wall: '복잡', wing: '복잡' },
             agg: { base: 25, body: 25, approach: 25, lean: 40, mass: 40, cip: 25 },
             slump: { base: 15, body: 15, approach: 15, lean: 8, mass: 15, cip: 15 },
@@ -308,6 +314,14 @@ export function formEdges(g, opts = {}) {
 
 function cellsOf(g) { return g.cells || []; }
 
+/** 다웰바 개수 (옵션 dowelRule) */
+function dowelCount(o, len, ctc) {
+    return o.general.dowelRule === DOWEL_RULES[1] ? Math.ceil(len / ctc - 1e-9) : Math.floor(len / ctc + 1e-9) + 1;
+}
+function dowelText(o, len, ctc) {
+    return o.general.dowelRule === DOWEL_RULES[1] ? `ROUNDUP(${m(len)} / ${m(ctc)})` : `INT(${m(len)} / ${m(ctc)}) + 1`;
+}
+
 function bodyGeneral(ctx, bi) {
     const { p, c, o, d, nb } = ctx;
     const fr = blockFrame(c, bi);
@@ -495,6 +509,12 @@ function bodyGeneral(ctx, bi) {
     const formOrder = ['wallOut', 'wallIn', 'mid', 'slab'];
     const pieces = Object.values(byPart).sort((a, b) => formOrder.indexOf(a.part) - formOrder.indexOf(b.part));
     const formVals = [];
+    // 스페이서 '수직/수평': 수평 = 하향 면(슬래브 하면), 수직 = 나머지 (외측벽 전 높이·내측벽·헌치 경사면)
+    const spc = { v: [], h: [] };
+    for (const e of fe) {
+        const Lx = spanL(fr, (e.x0 + e.x1) / 2);
+        (Math.abs(e.ny || 0) > 0.95 ? spc.h : spc.v).push({ len: e.len, Lx });
+    }
     for (const pc of pieces) {
         const sum = pc.lens.length > 1 ? `(${pc.lens.map(m).join(' + ')})` : m(pc.lens[0]);
         const v = it.form ? S.add(F(pc.part), `(${PART_LABEL[pc.part]})`, `${sum} x ${pc.Lx}`) : evalExpr(`${sum} x ${pc.Lx}`);
@@ -513,8 +533,9 @@ function bodyGeneral(ctx, bi) {
         if (o.basis !== BASIS[1]) {
             const A = concreteArea(g) / 1e6;
             const sn0 = fr.sin0 || 1, sn1 = fr.sin1 || 1;
-            const ex = Math.abs(sn0 - sn1) < 1e-6 ? (Math.abs(sn0 - 1) < 1e-9 ? `${f4(A)} x 2` : `${f4(A)} / ${f4(sn0)} x 2`) : `${f4(A)} / ${f4(sn0)} + ${f4(A)} / ${f4(sn1)}`;
-            endFace = S.add(F('wallOut'), '(단부 마구리)', ex);
+            const once = o.general.jointFormOnce && bi > 0;     // 앞 블록 종점면에서 이미 셈
+            const ex = once ? (Math.abs(sn1 - 1) < 1e-9 ? f4(A) : `${f4(A)} / ${f4(sn1)}`) : Math.abs(sn0 - sn1) < 1e-6 ? (Math.abs(sn0 - 1) < 1e-9 ? `${f4(A)} x 2` : `${f4(A)} / ${f4(sn0)} x 2`) : `${f4(A)} / ${f4(sn0)} + ${f4(A)} / ${f4(sn1)}`;
+            endFace = S.add(F('wallOut'), once ? '(단부 마구리 - 종점면)' : '(단부 마구리)', ex);
         }
         for (const [part, cap, ex] of formLines) { const v = S.add(F(part), cap, ex); if (/브래킷/.test(cap)) bracketForm += v; }
     }
@@ -524,7 +545,9 @@ function bodyGeneral(ctx, bi) {
         const shoreDef = { group: '동바리', spec: `${o.general.shore}동바리`, unit: '공m³' };
         for (const cell of cellsOf(g)) {
             if (cell.floor === 1 && g.kind === 'DOUBLE') { /* 하층도 중간슬래브 동바리 필요 */ }
-            S.add(shoreDef, '(본체 내공)', `${m(cell.B)} x ${m(cell.y1 - cell.y0)} x ${spanL(fr, cell.x0, cell.x1)}`);
+            const Ac = polyArea(cell.poly);
+            if (o.general.shoreHaunch && Ac > 1 && Math.abs(Ac - cell.B * (cell.y1 - cell.y0)) > 1) S.add(shoreDef, '(본체 내공, 헌치 공제)', `${f4(Ac / 1e6)} x ${spanL(fr, cell.x0, cell.x1)}`);
+            else S.add(shoreDef, '(본체 내공)', `${m(cell.B)} x ${m(cell.y1 - cell.y0)} x ${spanL(fr, cell.x0, cell.x1)}`);
         }
         // 브래킷 동바리: 구조물 하면 ~ 브래킷 하면 (벽면·외단 평균) x 돌출폭 x 길이
         for (const br of brackets) S.add(shoreDef, `(${br.nm})`, `(${m(br.hIn)} + ${m(br.hOut)}) / 2 x ${m(br.bW)} x ${br.Lb}`);
@@ -537,7 +560,11 @@ function bodyGeneral(ctx, bi) {
     // ── 스페이서 ──
     // ACulvert: 벽체용 = 벽체 거푸집 (외측면은 슬래브 측면 제외) + 단부 마구리,
     //          슬래브 및 기초용 = 슬래브 거푸집 (하면·헌치·슬래브 측면) + 하부슬래브 저면 (폭 x 길이)
-    if (it.spacer) {
+    if (it.spacer && o.general.spacerRule === SPACER_RULES[1]) {
+        const ex = (list) => list.map(x => `${m(x.len)} x ${x.Lx}`).join(' + ');
+        if (spc.v.length) S.add({ group: '스페이서', spec: '수직용', unit: 'm²' }, '(벽체·헌치 거푸집 면)', ex(spc.v));
+        S.add({ group: '스페이서', spec: '수평용', unit: 'm²' }, '(슬래브 하면 + 저면)', [ex(spc.h), `${m(g.W)} x ${L}`].filter(Boolean).join(' + '));
+    } else if (it.spacer) {
         const slabEdge = (n0(g.kind === 'U' ? 0 : g.UT) + n0(g.LT) + n0(g.kind === 'DOUBLE' ? g.MT : 0)) / 1000;
         const edgeA = g.kind === 'U' ? 0 : evalExpr(`${f3(slabEdge)} x ${L} x 2`);
         const wOut = Math.max(0, wallArea.wallOut - edgeA);
@@ -550,15 +577,15 @@ function bodyGeneral(ctx, bi) {
     const hasJoint = bi < nb - 1;
     if (hasJoint && it.dowel && c.dowel && c.dowel.use) {
         const dw = c.dowel, ctc = n0(dw.ctc) || 300;
-        const cnt = (len) => Math.floor(len / ctc + 1e-9) + 1;
+        const cnt = (len) => dowelCount(o, len, ctc);
         const def = { group: '다웰바', spec: `${dw.dia}, L=${(n0(dw.len)).toLocaleString('en-US')}mm`, unit: 'EA' };
-        S.add(def, '(하부슬래브)', String(cnt(g.W)), { text: `INT(${m(g.W)} / ${m(ctc)}) + 1 = ${cnt(g.W)}` });
-        if (dw.top && g.kind !== 'U') S.add(def, '(상부슬래브)', String(cnt(g.W)), { text: `INT(${m(g.W)} / ${m(ctc)}) + 1 = ${cnt(g.W)}` });
+        S.add(def, '(하부슬래브)', String(cnt(g.W)), { text: `${dowelText(o, g.W, ctc)} = ${cnt(g.W)}` });
+        if (dw.top && g.kind !== 'U') S.add(def, '(상부슬래브)', String(cnt(g.W)), { text: `${dowelText(o, g.W, ctc)} = ${cnt(g.W)}` });
         if (dw.wall) {
             const ws = g.walls.filter(w => !(w.kind === 'mid' && colIdx.has(w.index)));
             const hw = g.kind === 'U' ? g.H : g.H;
             const n = cnt(hw) * ws.length;
-            S.add(def, '(벽체)', String(n), { text: `{INT(${m(hw)} / ${m(ctc)}) + 1} x ${ws.length} = ${n}` });
+            S.add(def, '(벽체)', String(n), { text: `{${dowelText(o, hw, ctc)}} x ${ws.length} = ${n}` });
         }
     }
     // 시공이음
@@ -611,8 +638,8 @@ function bodyGeneral(ctx, bi) {
         S.add({ group: '시트방수', spec: o.general.sheetWp || 'T=2mm', unit: 'm²' }, '(신구접합 - 상면 + 외측면)', `${m(n0(o.general.sheetWpW) || 400)} x (${outer}) x ${nOld}`);
         if (it.dowel && c.dowel && c.dowel.use) {
             const dw = c.dowel, ctc = n0(dw.ctc) || 300;
-            const k = Math.floor(g.W / ctc + 1e-9) + 1;
-            S.add({ group: '다웰바', spec: `${dw.dia}, L=${(n0(dw.len)).toLocaleString('en-US')}mm`, unit: 'EA' }, '(신구접합 - 하부슬래브)', `${k} x ${nOld}`, { text: `{INT(${m(g.W)} / ${m(ctc)}) + 1} x ${nOld} = ${k * nOld}` });
+            const k = dowelCount(o, g.W, ctc);
+            S.add({ group: '다웰바', spec: `${dw.dia}, L=${(n0(dw.len)).toLocaleString('en-US')}mm`, unit: 'EA' }, '(신구접합 - 하부슬래브)', `${k} x ${nOld}`, { text: `{${dowelText(o, g.W, ctc)}} x ${nOld} = ${k * nOld}` });
         }
     }
     // 방수 / 보호몰탈
