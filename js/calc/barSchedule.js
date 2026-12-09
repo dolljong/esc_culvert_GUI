@@ -240,7 +240,7 @@ function bodyRows(p, c, bi, B) {
         let n = 0;
         if (dw.top !== false && g.kind !== 'U') n += Math.floor((g.W - 160) / ctc) + 1;
         if (dw.wall !== false) n += 2 * (Math.floor(g.H / ctc) + 1);
-        B.add({ cat: '암거상세부', desc: '신축이음 다웰바', prefix: 'DW', dia: dw.dia, shape: 1, dims: { A: n0(dw.len) || 1000 }, count: n, main: false });
+        B.add({ cat: '암거상세부', desc: '신축이음 다웰바', prefix: (getRebarCommon(p).marks.dowel ?? 'DW') || 'DW', dia: dw.dia, shape: 1, dims: { A: n0(dw.len) || 1000 }, count: n, main: false });
     }
     return g;
 }

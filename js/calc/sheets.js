@@ -66,6 +66,7 @@ export function defaultGeneralSettings() {
         tableShadow: false, titleShadow: false, noBlock: false,
         el: 'EL. ', fc: '콘크리트 강도',
         dgk: 'KHCBLKA1-A.dgk', xref: '', prefix: '', size: 'A1',
+        serial: '전체',             // 도면 연번: '전체' | '암거별' | '분류별' (암거 안에서 일반도·구조도·기타구조도 따로)
         fields: defaultTitleFields(),
     };
 }
@@ -136,7 +137,7 @@ export const SETTINGS_UI = {
             { group: '콘크리트강도 표기 방법', items: [['radio', 'fc', '콘크리트 강도', '콘크리트 강도'], ['radio', 'fc', '굵은 골재 최대치수', '굵은 골재 최대치수']] },
         ],
         grids: [
-            { head: ['설정 항목', '설정 값'], rows: [['dgk', '도각 파일', 'text'], ['xref', '외부 참조 도각 파일', 'text'], ['prefix', '도면 번호 첫 머리 문자', 'text'], ['size', '용지 크기', 'select', ['A1', 'A2', 'A3']]] },
+            { head: ['설정 항목', '설정 값'], rows: [['dgk', '도각 파일', 'text'], ['xref', '외부 참조 도각 파일', 'text'], ['prefix', '도면 번호 첫 머리 문자', 'text'], ['serial', '도면 연번', 'select', ['전체', '암거별', '분류별']], ['size', '용지 크기', 'select', ['A1', 'A2', 'A3']]] },
             { head: ['설정 항목', '설정 값'], prefix: 'fields', rows: null },     // TITLE_FIELD_ROWS
         ],
     },
@@ -1745,6 +1746,8 @@ function bodyBracketViews(p, c, s, rowsOf) {
 
 // ── 시트 목록 ────────────────────────────────────────────────────────
 
+const isDowelRow = (r) => /신축이음 다웰바/.test(String(r.desc || ''));
+
 function blockLabel(list, nb, always = false) {
     if (nb <= 1 && !always) return '';
     return `BLOCK${list.map(b => b + 1).join(',')} `;
@@ -1778,8 +1781,11 @@ export function listSheets(p, opts = {}) {
             for (const e of d.entities) if (e.type === 'text') e.str = hText(e.str, fy, ms);   // 철근 기호는 ms 로 걸러진다
             return d;
         };
+        const serial = (p.output && p.output.drawing && p.output.drawing.general && p.output.drawing.general.serial) || G.serial || '전체';
+        if (serial !== '전체') no = 0;
+        const catNo = {};
         const mkItem = (category, title, build) => {
-            const n = String(++no).padStart(3, '0');
+            const n = String(serial === '분류별' ? (catNo[category] = (catNo[category] || 0) + 1) : ++no).padStart(3, '0');
             const meta = { no: n, title, number: `${G.prefix || ''}${n}`, fileName: '' };
             return { no: n, title, ci, category, key: `${ci}|${category}|${title}`, number: meta.number, build: () => hSheet(build(meta), title) };
         };
@@ -1860,13 +1866,14 @@ export function listSheets(p, opts = {}) {
             str.push(mkItem('구조도', T(), (m) => composeSheet(p, c, S, m, [
                 Ss.show.genSection ? safe('일반단면도', () => sectionView(p, c, bi, Ss.scales.genSection, Ss.acuLayout ? '일 반 도' : '일반단면도')) : null,
                 Ss.acuLayout && Ss.show.planSection ? safe('표준단면도', () => sectionView(p, c, bi, Ss.scales.std, '표준단면도')) : null,
-                ...cycs.flatMap(cy => [safe(`주철근 ${cy}C`, () => mainAssemblyView(p, c, bi, cy, Ss)), ...skewZones(c, bi).map(z => safe(`주철근 ${cy}C ${z}`, () => mainAssemblyView(p, c, bi, cy, Ss, z)))]),
+                ...cycs.flatMap((cy, ci2) => [safe(`주철근 ${cy}C`, () => { const v = mainAssemblyView(p, c, bi, cy, Ss); if (v && Ss.acuLayout && ci2 === 0) v.title = `주 철 근 조 립 도 : ${v.title}`; return v; }), ...skewZones(c, bi).map(z => safe(`주철근 ${cy}C ${z}`, () => mainAssemblyView(p, c, bi, cy, Ss, z)))]),
                 Ss.show.bmd && first ? safe('BMD', () => forceView(p, c, bi, 'BMD', Ss.scales.bmd)) : null,
                 Ss.show.sfd && first ? safe('SFD', () => forceView(p, c, bi, 'SFD', Ss.scales.sfd)) : null,
                 Ss.show.rail && first ? safe('난간벽', () => railView(c, 'rail', Ss.scales.rail, '난간벽 상세')) : null,
                 Ss.show.cut && first ? safe('차수벽', () => railView(c, 'cut', Ss.scales.cut, '차수벽 상세')) : null,
                 ...(Ss.show.bracket && bi === 0 ? bodyBracketViews(p, c, Ss.scales.bracket || 30, rowsOf) : []),
                 Ss.show.note && first ? safe('노트', () => notes(p, c, G, 'struct')) : null,
+                ...(Ss.acuLayout && Ss.show.table ? (() => { const dr = rowsOf(bi).filter(isDowelRow); return dr.length ? [safe('다웰바 재료표', () => tableBlock(dr, G, { title: '신축이음 다웰바 재료표', summary: dr, unitM: Ss.unitM, grade: `SD${fyOfCat(p, '')}` }))] : []; })() : []),
             ])));
             // (2) 평면 배근도
             const g0 = safe('단면', () => sectionGeom(c, bi));
@@ -1895,7 +1902,7 @@ export function listSheets(p, opts = {}) {
             ])));
             // (4~) 철근상세 + 재료표
             if (Ss.show.shapes || Ss.show.table) {
-                const rows = rowsOf(bi).filter(r => BODY_CATS.includes(r.cat));
+                const rows = rowsOf(bi).filter(r => BODY_CATS.includes(r.cat) && !(Ss.acuLayout && isDowelRow(r)));
                 for (const pg of planDetailPages(rows, G, { ...Ss.show, unitM: Ss.unitM, grade: `SD${fyOfCat(p, '')}` })) str.push(mkItem('구조도', T(), (m) => detailPlannedPage(p, c, S, m, pg)));
             }
             // 기둥부 구조도

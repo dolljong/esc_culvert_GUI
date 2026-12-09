@@ -91,4 +91,19 @@ if (fs.existsSync(a237)) {
     chk(t1.includes('일 반 도') && t1.includes('표준단면도') && t3.includes('상 부 슬 래 브 - 1단'), '뷰 제목 · 표준단면도 (1)');
     chk(txt(all.find(x => x.category === '일반도').build()).some(t => /^-?\d+\.\d{3}%$/.test(t)), '종단면도 경사 %');
 }
+// D-7 나머지: 신축이음 다웰바 재료표 따로, '주 철 근 조 립 도' 머리 제목, 도면 연번 분류별
+if (fs.existsSync(a371)) {
+    const { project } = await importAcu(fs.readFileSync(a371), 'x', (u) => zlib.inflateSync(u));
+    const p = M.normalizeProject(project);
+    p.output = { drawing: { general: { serial: '분류별' }, culverts: { 0: { struct: { acuLayout: true } } } } };
+    store.replace(p);
+    const all = SH.flatSheets(SH.listSheets(store.project));
+    const b2 = all.filter(x => /^BLOCK2 구조도/.test(x.title));
+    const t1 = txt(b2[0].build());
+    const rest = b2.slice(1).flatMap(x => txt(x.build()));
+    chk(t1.includes('신축이음 다웰바 재료표') && !rest.some(t => /^DW\d/.test(t)), '신축이음 다웰바 재료표 (1) 에 따로, 본체 재료표에서 뺌');
+    chk(t1.some(t => /^주 철 근 조 립 도 : CYCLE - 1/.test(t)), "'주 철 근 조 립 도' 머리 제목");
+    const firstOf = (cat) => (all.find(x => x.category === cat) || {}).no;
+    chk(firstOf('일반도') === '001' && firstOf('구조도') === '001', '도면 연번 분류별 (일반도·구조도 모두 001 부터)');
+}
 console.log(`${n}건 중 실패 ${fail}`);
