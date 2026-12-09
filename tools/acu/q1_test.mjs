@@ -1,4 +1,4 @@
-// Q-1 여러 암거 총괄 집계표 (quantitiesAll), Q-2 신구접합, Q-3 누락 공종, Q-4 규칙 옵션: 수로암거 4개소 .acu 를 한 프로젝트로 모아 열·합계·강종표·Excel 확인
+// Q-1 여러 암거 총괄 집계표 (quantitiesAll), Q-2 신구접합, Q-3 누락 공종, Q-4 규칙 옵션, Q-5 치환기초: 수로암거 4개소 .acu 를 한 프로젝트로 모아 열·합계·강종표·Excel 확인
 // node tools/acu/q1_test.mjs   (aculvert/ 샘플이 없으면 예제 2개 암거로)
 globalThis.localStorage = globalThis.localStorage || { getItem: () => null, setItem() {}, removeItem() {} };
 import fs from 'fs';
@@ -106,6 +106,17 @@ if (P.culverts.length === 4) {
     chk(Math.abs(ends[0] - 2 * ends[1]) < 1e-6 && ends[1] > 0, `마구리 한 번: 블럭1 ${ends[0].toFixed(3)} (시점+이음), 블럭2 ${ends[1].toFixed(3)} (종점)`);
     const dw = q1.sheet('g-b0').items.find(it => it.group === '다웰바');
     chk(dw && dw.caps.some(c => /하부슬래브/.test(c.cap) && c.lines[0].value === 18), '다웰바 ROUNDUP(2.6 / 0.15) = 18');
+}
+// Q-5 치환기초: 577·767 치환 콘크리트 1.0 x 3.2 x L (ACulvert 177 / 269.3, L 55.3 / 84.17)
+if (P.culverts.length === 4) {
+    const p5 = JSON.parse(JSON.stringify(P));
+    const FT = await import(pathToFileURL(path.resolve('js/calc/foundType.js')).href);
+    for (const k of [2, 3]) { const c5 = p5.culverts[k]; c5.foundType = FT.getFoundType(c5); for (const r of c5.foundType.rows) { r.type = '치환기초'; r.replT = 1000; } }
+    store.replace(M.normalizeProject(p5));
+    const a5 = Q.quantitiesAll(store.project).sheet('m-general').items;
+    const rp = a5.find(it => it.group === '콘크리트' && it.sub === '치환');
+    const ok = rp && rp.vals[0] == null && Math.abs(rp.vals[2] - 177) < 177 * 0.01 && Math.abs(rp.vals[3] - 269.3) < 269.3 * 0.01;
+    chk(ok, `치환 콘크리트 577 ${rp?.vals[2]?.toFixed(2)} (177), 767 ${rp?.vals[3]?.toFixed(2)} (269.3)`);
 }
 console.log(`${n}건 중 실패 ${fail}`);
 process.exit(fail ? 1 : 0);

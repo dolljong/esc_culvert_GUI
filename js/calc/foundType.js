@@ -2,14 +2,15 @@
 //
 // c.foundType = {
 //   slope: 1.0,                    // 버림콘크리트 사면경사 1 : slope
-//   rows: [{ type, s:{ref, off}, e:{ref, off}, t, w, rubble, pile }]
+//   rows: [{ type, s:{ref, off}, e:{ref, off}, t, w, rubble, replT, pile }]
+//   치환기초: 버림 하부를 치환 콘크리트(두께 replT, 폭 = 버림 폭)로 채움 (ACulvert 수로암거 25-21-15)
 // }
 // ref = 기준위치 (신축이음 행 번호, 0 = 암거시점), off = 이격거리 (mm, + 선형진행방향)
 // 한 구간은 기준위치 s.ref ~ e.ref 사이의 블록들을 덮는다.
 
 import { jointStations, blocks } from '../core/model.js';
 
-export const FOUND_TYPES = ['직접기초', '잡석기초', '말뚝기초'];
+export const FOUND_TYPES = ['직접기초', '잡석기초', '치환기초', '말뚝기초'];
 export const FOUND_PILE_TYPES = ['타입강관말뚝', '매입강관말뚝', 'PHC말뚝', '현장타설말뚝'];
 
 export function defaultFoundRow(c, s = 0, e = null) {
@@ -19,7 +20,7 @@ export function defaultFoundRow(c, s = 0, e = null) {
         type: '직접기초',
         s: { ref: s, off: s === 0 ? -100 : 0 },
         e: { ref: e == null ? n - 1 : e, off: (e == null || e === n - 1) ? 100 : 0 },
-        t: lean.t ?? 100, w: lean.w ?? 100, rubble: 300, pile: '타입강관말뚝',
+        t: lean.t ?? 100, w: lean.w ?? 100, rubble: 300, replT: 1000, pile: '타입강관말뚝',
     };
 }
 
@@ -42,6 +43,7 @@ export function normalizeFoundType(c, ft) {
         prev = r.e.ref;
         if (!FOUND_TYPES.includes(r.type)) r.type = '직접기초';
         if (!r.pile) r.pile = '타입강관말뚝';
+        if (r.replT == null) r.replT = 1000;
     });
     out.rows = out.rows.filter((r, i) => i === 0 || r.s.ref < n - 1);
     return out;

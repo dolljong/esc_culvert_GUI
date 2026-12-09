@@ -65,11 +65,11 @@ export default {
             const rp = `${fp}.rows.${i}`;
             const last = i === ft.rows.length - 1;
             const nextE = last ? nJ - 1 : ft.rows[i + 1].e.ref - 1;
-            const rubble = r.type === '잡석기초', pile = r.type === '말뚝기초';
+            const rubble = r.type === '잡석기초', repl = r.type === '치환기초', pile = r.type === '말뚝기초';
             return {
                 head: [{ t: String(i + 1) }],
                 cells: [
-                    custom('select', () => r.type, (v) => store.set(`${rp}.type`, v), { options: FOUND_TYPES, hint: '기초형식을 선택합니다. (직접기초, 잡석기초, 말뚝기초)' }),
+                    custom('select', () => r.type, (v) => store.set(`${rp}.type`, v), { options: FOUND_TYPES, hint: '기초형식을 선택합니다. (직접기초, 잡석기초, 치환기초, 말뚝기초)' }),
                     lbl(r.s.ref + 1, { cls: 'ro', align: 'center', hint: '시점 기준위치 (암거시점 = 1, 신축이음 순서대로 번호)' }),
                     num(`${rp}.s.off`, { dec: 0, hint: '기준위치로부터의 이격거리(mm). + 선형진행방향, − 반대방향' }),
                     last ? lbl(r.e.ref + 1, { cls: 'ro', align: 'center' })
@@ -77,7 +77,8 @@ export default {
                     num(`${rp}.e.off`, { dec: 0, hint: '기준위치로부터의 이격거리(mm). + 선형진행방향, − 반대방향' }),
                     custom('num', () => r.t, (v) => setSync(ctx, `${rp}.t`, v), { dec: 0, hint: '버림/매스콘크리트의 두께(mm)를 입력합니다.' }),
                     custom('num', () => r.w, (v) => setSync(ctx, `${rp}.w`, v), { dec: 0, hint: '기초 연단에서 버림/매스콘크리트의 돌출 너비(mm)를 입력합니다.' }),
-                    rubble ? num(`${rp}.rubble`, { dec: 0, hint: '잡석기초의 잡석 높이(mm)를 입력합니다.' }) : dash(),
+                    rubble ? num(`${rp}.rubble`, { dec: 0, hint: '잡석기초의 잡석 높이(mm)를 입력합니다.' })
+                        : repl ? num(`${rp}.replT`, { dec: 0, hint: '치환기초의 치환 콘크리트 두께(mm)를 입력합니다. 폭은 버림콘크리트 폭과 같습니다.' }) : dash(),
                     pile ? custom('select', () => r.pile, (v) => store.set(`${rp}.pile`, v), { options: FOUND_PILE_TYPES, hint: '말뚝형식을 선택합니다.' }) : dash(),
                 ],
             };
@@ -86,7 +87,7 @@ export default {
             id: 'foundType-grid',
             head: [
                 [{ t: '구간', rs: 2 }, { t: '기초형식', rs: 2 }, { t: '시점', cs: 2 }, { t: '종점', cs: 2 }, { t: '버림/매스콘크리트', cs: 3 }, { t: '말뚝형식', rs: 2 }],
-                [{ t: '기준위치' }, { t: '이격거리' }, { t: '기준위치' }, { t: '이격거리' }, { t: '두께' }, { t: '너비' }, { t: '잡석높이' }],
+                [{ t: '기준위치' }, { t: '이격거리' }, { t: '기준위치' }, { t: '이격거리' }, { t: '두께' }, { t: '너비' }, { t: '잡석/치환' }],
             ],
             rows,
             colWidths: [40, 90, 65, 70, 65, 70, 60, 60, 65, 110],

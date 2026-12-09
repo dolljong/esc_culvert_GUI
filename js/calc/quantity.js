@@ -487,6 +487,12 @@ function bodyGeneral(ctx, bi) {
         const Wr = WlLean || g.W;
         S.add({ group: '잡석채움', spec: `t=${n0(fRow.rubble)}mm`, unit: 'm³' }, '(기초 하부)', `${m(Wr)} x ${m(n0(fRow.rubble))} x ${Lf}`);
     }
+    // 치환 콘크리트 (치환기초: 버림 하부, 폭 = 버림 폭, ACulvert '콘크리트(25-21-15) (1 * 3.2) * L', 측면 거푸집 합판6회 t x L x 2)
+    if (fRow.type === '치환기초' && n0(fRow.replT) > 0) {
+        const Wr = WlLean || g.W, T = n0(fRow.replT);
+        plain.push(S.add({ group: '콘크리트', spec: concSpec(o, d, 'base'), sub: '치환', unit: 'm³' }, '(치환 콘크리트)', `(${m(T)} x ${m(Wr)}) x ${Lf}`));
+        formLines.push(['lean', '(치환 콘크리트 : 측면)', `${m(T)} x ${Lf} x 2`]);
+    }
     if (!it.concrete) for (const k of [...S.map.keys()]) if (k.startsWith('콘크리트|')) { S.items = S.items.filter(x => x.key !== k); S.map.delete(k); }
 
     // ── 콘크리트 타설 ──
