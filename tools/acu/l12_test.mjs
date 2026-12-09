@@ -71,7 +71,7 @@ if (fs.existsSync(fp)) {
     // 강도설계 예제에는 한계상태 전용 장이 없다
     store.replace(M.normalizeProject(M.exampleProject()));
     const r2 = buildReport(store.project, store.project.culverts[0], { figures: false });
-    chk(!r2.chapters.some(x => x.id === 'forces' || x.id === 'refs'), '강도설계법: 단면력정리·참고문헌 장 없음');
+    chk(!r2.chapters.some(x => x.id === 'forces') && r2.chapters.some(x => x.id === 'refs'), '강도설계법: 단면력정리 장 없음, 참고문헌 있음 (P2-9)');
 } else console.log('2부 건너뜀 (파일 없음)');
 console.log(`${n}건 중 실패 ${fail}`);
 process.exit(fail ? 1 : 0);

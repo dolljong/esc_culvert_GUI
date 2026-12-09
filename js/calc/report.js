@@ -65,7 +65,7 @@ export const CHAPTERS = [
     { id: 'stm', title: 'STM해석 우각부 검토', perCheck: true, lsdOnly: true },
     { id: 'approach', title: '접속슬래브 검토', perCheck: false },
     { id: 'girder', title: '기둥 및 종방향 거더 검토', perCheck: false },
-    { id: 'refs', title: '참고문헌', perCheck: false, lsdOnly: true },
+    { id: 'refs', title: '참고문헌', perCheck: false },
 ];
 
 /** 기본 철근 (배근 입력이 없을 때 가정) */
@@ -368,6 +368,7 @@ function chAnalysis(rep, doc, x) {
         try { doc.fig(envDrawing(m, list, 'M', `BMD - ${title}`), `BMD - ${title}`); } catch (e) { doc.note('BMD 오류: ' + e.message); }
         if (kind === 'factored' || kind === 'eqCollapse') {
             try { doc.fig(envDrawing(m, list, 'V', `SFD - ${title}`), `SFD - ${title}`); } catch (e) { doc.note('SFD 오류: ' + e.message); }
+            try { doc.fig(envDrawing(m, list, 'N', `AFD - ${title}`), `AFD - ${title}`); } catch (e) { doc.note('AFD 오류: ' + e.message); }
         }
     }
 }
@@ -1268,6 +1269,18 @@ function chHorz(rep, doc, x) {
     doc.eq(`위험단면 위치 : ${o.horzCrit || '연단'}`);
     doc.table([['부재', '위치', '① 필요 (mm²)', '사용 (mm²)', '판정', '② 필요 (mm²)', '사용 (mm²)', '판정', '② 기준']],
         rows.map(r => [r.title, r.label, num(r.req1, 1), num(r.use1, 1), OK(r.ok1), num(r.req2, 1), num(r.use2, 1), OK(r.ok2), r.basis2]));
+    // 식 풀이 (위치마다 ① 단면적비, ② 해당 면)
+    doc.h2('계산 과정');
+    const f1 = (v) => (+v).toFixed(1);
+    doc.lines(rows.map(r => {
+        const rho = r.h > 0 ? r.req1 / (1000 * r.h) : 0;
+        const e1 = /0\.75Ag\/fy/.test(r.basis1) ? `0.75 × 1000 × ${r.h} / ${fy} = ${f1(r.req1)}`
+            : /1800/.test(r.basis1) ? `min(ρ × 1000 × h, 1800) = ${f1(r.req1)}`
+                : `${(Math.round(rho * 1e5) / 1e5).toString()} × 1000 × ${r.h} = ${f1(r.req1)}`;
+        const pc = r.mainBase > 0 ? r.req2 / r.mainBase * 100 : 0;
+        const e2 = /300mm²/.test(r.basis2) && Math.abs(r.req2 - 300) < 1e-6 ? '300 (최소)' : `${f1(r.mainBase)} × ${pc.toFixed(1)}% = ${f1(r.req2)}`;
+        return `${r.title} ${r.label} : ① As,req = ${e1} mm² ${r.ok1 ? '≤' : '>'} ${f1(r.use1)} mm² (${r.ok1 ? 'O.K' : 'N.G'}),  ② As,req = ${e2} mm² ${r.ok2 ? '≤' : '>'} ${f1(r.use2)} mm² (${r.ok2 ? 'O.K' : 'N.G'})`;
+    }));
 }
 
 // ── 기둥 및 종방향 거더 ─────────────────────────────────────────────
@@ -1728,6 +1741,17 @@ function chApproach(rep, doc) {
 
 /** 참고문헌 (한계상태설계법) */
 function chRefs(rep, doc) {
+    if (!isLsd(rep.d)) {
+        doc.p('설계방법 : 강도설계법 (단면 휨·전단·축력 검토), 사용하중에 의한 균열 검토');
+        doc.table([['번호', '기준', '내용']], [
+            [1, '도로교설계기준 (도.설)', '하중·하중조합, 배력철근 (4.7.5.7), 강재 저항계수 (6.5.4.2)'],
+            [2, '콘크리트구조기준 (콘.설)', '휨·전단·축력 강도설계, 균열, 수축·온도철근 (5.7.2), 정착·이음'],
+            [3, 'KDS 44 90 00', '도로 배수시설 및 암거 설계기준 — 암거 하중·구조해석'],
+            [4, 'KDS 17 10 00', '내진설계 일반 — 응답변위법·지반 분류·설계응답스펙트럼'],
+            [5, 'KDS 11 50 15', '얕은기초 설계기준 — 직접기초 지지력'],
+        ]);
+        return;
+    }
     doc.table([['번호', '기준', '내용']], [
         [1, 'KDS 24 10 11', '교량 설계 일반사항 (한계상태설계법) — 한계상태·하중수정계수'],
         [2, 'KDS 24 12 11', '교량 설계하중조합 (한계상태설계법) — 하중계수·하중조합'],

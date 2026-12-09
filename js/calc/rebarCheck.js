@@ -139,7 +139,7 @@ export function horzCheck(p, c, bi, horzAt, opts = {}) {
         out.push({
             title: pos.title, label: pos.label + (pos.s !== pos0.s ? ` (${crit})` : ''), member: pos.member, face: pos.face,
             req1, use1: both, ok1: both >= req1 - 1e-6, req2, use2, ok2: use2 >= req2 - 1e-6,
-            basis1: b1.join(', ') || '-', basis2: b2.join(', ') || '-', mainBase,
+            basis1: b1.join(', ') || '-', basis2: b2.join(', ') || '-', mainBase, h, kind,
         });
     }
     return out;
