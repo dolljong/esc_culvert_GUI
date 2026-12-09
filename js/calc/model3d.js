@@ -3,6 +3,8 @@
 // 좌표: X, Y = 평면 (선형 좌표, mm), Z = 높이 (본체 하면 0, mm)
 //   본체: 블록마다 단면(외곽 − 내공·헌치)을 선형을 따라 밀어낸다. 블록 시·종점은 이음 각도로 비스듬하고 이음 간격만큼 띄운다.
 //         곡선 선형도 따라가도록 길이 방향을 잘게 나눈다.
+//   기둥형 중간벽(BOX): 기둥 열의 벽체를 비우고(양쪽 내공을 헌치 끝에서 이어 한 구멍으로) 기둥을 세운다 — 거더는 슬래브 + 헌치.
+//   옹벽식 날개벽: 벽체 단면(앞굽·뒷굽·전단키 포함)을 날개벽 길이로 밀어낸다.
 //   버림콘크리트, 부상방지저판, 접속슬래브(브래킷 포함), 날개벽, 잡석(잡석기초 블록), 말뚝(말뚝기초 블록 — 12각 기둥).
 // 반환: { parts: [{ key, name, color, faces: [{ pts:[[x,y,z]...], holes?:[[[x,y,z]...]] }] }], warnings }
 
@@ -17,6 +19,7 @@ import { wingPlansGlobal, integralElevation, wallSection, defaultWallRow } from 
 import { foundRowOfBlock } from './foundType.js';
 import { pileBlock } from './pileFound.js';
 import { pileList } from './cipBars.js';
+import { columnWalls } from './beamCol.js';
 
 const K = 1000;
 const n0 = (v) => (v != null && v !== '' && isFinite(+v) ? +v : 0);
@@ -161,6 +164,23 @@ function prism(faces, poly, z0, tops) {
     }
 }
 
+const ccwLoop = (pl) => (area2(pl) < 0 ? [...pl].reverse() : pl);
+
+/**
+ * 기둥 열을 사이에 둔 두 내공(왼쪽 A, 오른쪽 B)을 벽면(헌치 끝 ~ 헌치 끝)에서 이어 한 고리로.
+ * 반환 { loop, y0, y1 } (y0~y1 = 기둥 순높이 구간) 또는 null
+ */
+function joinCells(A, B) {
+    A = ccwLoop(A); B = ccwLoop(B);
+    const xa = Math.max(...A.map(q => q[0])), xb = Math.min(...B.map(q => q[0]));
+    const edge = (P, x) => { for (let i = 0; i < P.length; i++) { const j = (i + 1) % P.length; if (Math.abs(P[i][0] - x) < 1e-6 && Math.abs(P[j][0] - x) < 1e-6) return i; } return -1; };
+    const i = edge(A, xa), j = edge(B, xb);
+    if (i < 0 || j < 0) return null;
+    const rot = (P, k) => P.map((_, m) => P[(k + m) % P.length]);
+    const a = rot(A, (i + 1) % A.length), b = rot(B, (j + 1) % B.length);   // a: 벽면 위 끝 → … → 아래 끝, b: 벽면 아래 끝 → … → 위 끝
+    return { loop: [...a, ...b], y0: Math.max(a[a.length - 1][1], b[0][1]), y1: Math.min(a[0][1], b[b.length - 1][1]) };
+}
+
 /** 길이 방향 분할 수: 직선은 1.5 m, 곡선이면 더 잘게 (화가 알고리즘 정렬 오류도 줄인다) */
 const segsFor = (lenM) => Math.max(1, Math.min(120, Math.ceil(lenM * 1000 / SUB)));
 
@@ -190,7 +210,41 @@ export function buildModel3d(p, c) {
             return [X, Y, y];
         };
         const segs = segsFor(fr.L0 / K);
-        const holes = g.kind === 'U' ? [] : (g.cells || []).map(cl => cl.poly).filter(pl => pl && pl.length >= 3);
+        let holes = g.kind === 'U' ? [] : (g.cells || []).map(cl => cl.poly).filter(pl => pl && pl.length >= 3);
+        // 기둥형 중간벽 (BOX): 기둥 열 양쪽 내공을 잇고 기둥을 세운다
+        let colDone = false;
+        if (g.kind === 'BOX' && holes.length === (g.cells || []).length) {
+            try {
+                const cws = columnWalls(c, b.index);
+                if (cws.length) {
+                    const groups = holes.map(pl => ({ loop: pl }));
+                    const cols = [];
+                    for (const cw of [...cws].sort((x, y) => y.index - x.index)) {   // 오른쪽 벽부터 이어 붙인다 (왼쪽 고리의 최대 x 가 그 벽면이도록)
+                        const k = cw.index;
+                        if (!groups[k] || !groups[k + 1]) continue;
+                        const jn = joinCells(groups[k].loop, groups[k + 1].loop);
+                        if (!jn) continue;
+                        groups.splice(k, 2, { loop: jn.loop });
+                        cols.push({ cw, y0: jn.y0, y1: jn.y1 });
+                    }
+                    holes = groups.map(x => x.loop);
+                    for (const { cw, y0, y1 } of cols) {
+                        const xc = (cw.w.x0 + cw.w.x1) / 2, v = fr.vOfX(xc), dv = Math.abs(fr.vOfX(cw.w.x1) - fr.vOfX(cw.w.x0)) / 2;
+                        const uM = (fr.uS(v) + fr.uE(v)) / 2;
+                        for (let q = 0; q < cw.n; q++) {
+                            const u = uM + (q - (cw.n - 1) / 2) * cw.ctc;
+                            let poly;
+                            if (cw.round) {
+                                const [cx, cy] = plan(s0 + u / K, v);
+                                poly = Array.from({ length: 16 }, (_, m) => [cx + cw.b / 2 * Math.cos(m * Math.PI / 8), cy + cw.b / 2 * Math.sin(m * Math.PI / 8)]);
+                            } else poly = [[u - cw.D / 2, v - dv], [u + cw.D / 2, v - dv], [u + cw.D / 2, v + dv], [u - cw.D / 2, v + dv]].map(([uu, vv]) => plan(s0 + uu / K, vv));
+                            prism(parts.body.faces, poly, y0, poly.map(() => y1));
+                        }
+                    }
+                    colDone = true;
+                }
+            } catch (e) { warnings.push(`블록${b.index + 1} 기둥: ${e.message}`); }
+        }
         extrude(parts.body.faces, [g.outer, ...holes], map, segs);
         if (g.antiFloat) for (const pl of [g.antiFloat.left, g.antiFloat.right]) extrude(parts.body.faces, [pl], map, segs);
         if (g.lean) extrude(parts.lean.faces, [g.lean.poly], map, segs);
@@ -213,7 +267,7 @@ export function buildModel3d(p, c) {
                 }
             }
         } catch (e) { warnings.push(`블록${b.index + 1} 기초: ${e.message}`); }
-        if ((g.walls || []).some(w => w.type && w.type !== '연속벽체')) warnings.push(`블록${b.index + 1}: 기둥형 중간벽은 연속벽체로 표시합니다.`);
+        if (!colDone && (g.walls || []).some(w => w.type && w.type !== '연속벽체')) warnings.push(`블록${b.index + 1}: 기둥형 중간벽은 연속벽체로 표시합니다.`);
         // 난간벽 / 차수벽: 첫 블록 시점, 끝 블록 종점의 단부면을 따라 전폭으로
         if (parapetApplicable(c)) {
             const par = getParapet(c);
@@ -267,8 +321,26 @@ export function buildModel3d(p, c) {
             let topAt;
             if (w.type === '옹벽식') {
                 const rows = (c.wings && c.wings.dim && c.wings.dim[w.key] && c.wings.dim[w.key].wall && c.wings.dim[w.key].wall.rows) || [defaultWallRow(c)];
-                const h0 = wallSection(rows[0]).WH, h1 = wallSection(rows[rows.length - 1]).WH;
+                const r0 = rows[0], r1 = rows[rows.length - 1];
+                const h0 = n0(r0.WH), h1 = n0(r1.WH);
                 topAt = (d) => h0 + (h1 - h0) * Math.max(0, Math.min(1, d / (w.len || 1)));
+                // 옹벽 단면(앞굽·뒷굽·벽체)을 길이 방향으로: 단면 x = 뒷굽 끝 0 → 앞굽 끝, 벽체 전면 하단이 날개벽 전면선
+                const ws = wallSection(r0);
+                if (ws.poly && ws.poly.length >= 3 && w.len > 0) {
+                    const xF = n0(r0.B2) + n0(r0.B3), yJ = Math.max(n0(r0.BF1), n0(r0.BB1));
+                    const T = w.frame.toG;
+                    const wmap = (x, y, t) => {
+                        const d = t * w.len;
+                        const yy = y > yJ && h0 > yJ ? yJ + (y - yJ) * (topAt(d) - yJ) / (h0 - yJ) : y;
+                        const [X, Y] = T(w.root[0] + w.dir[0] * d + w.back[0] * (xF - x), w.root[1] + w.dir[1] * d + w.back[1] * (xF - x));
+                        return [X, Y, yy];
+                    };
+                    const sg = segsFor(w.len / K);
+                    extrude(parts.wing.faces, [ws.poly], wmap, sg);
+                    if (ws.key) extrude(parts.wing.faces, [ws.key], wmap, sg);
+                    if (ws.lean) extrude(parts.lean.faces, [ws.lean], wmap, sg);
+                    continue;
+                }
             } else {
                 const el = integralElevation(c, w.key);
                 topAt = el.topAt;

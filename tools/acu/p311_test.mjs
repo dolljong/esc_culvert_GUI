@@ -71,4 +71,33 @@ const mk = (pile) => {
     const m2 = M3.buildModel3d(store.project, store.project.culverts[0]);
     chk(m2.parts.some(x => x.key === 'rubble' && x.faces.length > 0) && !m2.parts.some(x => x.key === 'pile'), '3D 잡석 (잡석기초), 말뚝 없음');
 }
+// P4-3: 3D 보기 — 기둥형 중간벽, 옹벽식 날개벽 기초
+{
+    const M3 = await import(R('calc/model3d.js'));
+    const BC = await import(R('calc/beamCol.js'));
+    const WG = await import(R('calc/wingGeom.js'));
+    const p = M.normalizeProject(M.exampleProject());
+    const c = p.culverts[0];
+    const before = M3.buildModel3d(p, c);
+    const setType = (o) => { if (o && typeof o === 'object') { if (Array.isArray(o.walls)) o.walls.forEach(w => { if (w && 'C' in w) w.type = '사각기둥'; }); Object.values(o).forEach(setType); } };
+    setType(c);
+    store.replace(p);
+    const c2 = store.project.culverts[0];
+    const nCol = M.blocks(c2).reduce((a, b) => a + BC.columnWalls(c2, b.index).reduce((x, cw) => x + cw.n, 0), 0);
+    const m = M3.buildModel3d(store.project, c2);
+    const body = m.parts.find(x => x.key === 'body');
+    chk(nCol > 0 && !m.warnings.some(w => /기둥형/.test(w)) && body.faces.length !== before.parts.find(x => x.key === 'body').faces.length, `3D 기둥형 중간벽: 기둥 ${nCol}개 (경고 ${m.warnings.length})`);
+    // 기둥 사이 열린 곳: 벽체 중심선(x = 5250)·높이 중간에 세로 면(벽면)이 없어야 한다 → 기둥 옆면만 (기둥 수 × 4 + 구멍 면)
+    const pos = WG.installedWings(c2);
+    const p3 = M.normalizeProject(M.exampleProject());
+    const c3 = p3.culverts[0];
+    c3.wings = c3.wings || {}; c3.wings.pos = c3.wings.pos || WG.defaultWingPosFor(c3);
+    for (const k of Object.keys(c3.wings.pos)) if (c3.wings.pos[k].type !== '설치안함') c3.wings.pos[k].type = '옹벽식';
+    store.replace(p3);
+    const m3 = M3.buildModel3d(store.project, store.project.culverts[0]);
+    const wing = m3.parts.find(x => x.key === 'wing');
+    const nW = WG.installedWings(store.project.culverts[0]).length;
+    chk(nW === 0 || (wing && wing.faces.length > nW * 6 && !m3.warnings.some(w => /날개벽/.test(w))), `3D 옹벽식 날개벽 ${nW}개 단면 밀어내기 (면 ${wing ? wing.faces.length : 0}, 경고 ${m3.warnings.join('; ') || '없음'})`);
+    void pos;
+}
 console.log(`${n}건 중 실패 ${fail}`);
