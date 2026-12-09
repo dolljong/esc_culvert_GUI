@@ -4,7 +4,13 @@
 //   view: 'top'|'bottom'|'mid'          보기옵션 (그릴 슬래브)
 //   ref:  '암거중심'|'선형중심'|'R이 큰쪽중심'   기준위치 (배치 거리를 재는 평면 기준선)
 //   zones: { start:{ segs:[{n,s}] }, straight:{ segs }, end:{ segs } }
+//   overlap: true   사보강 겹침 배치 (ACulvert 방식, 사각 블록의 기본) — 아래 '겹침 배치'
 // }
+// 겹침 배치 (부체#3 구조도(4) 평면 배근도에서 확인, P3-14): 사각 블록에서
+//   직구간 철근은 선형에 직각으로 블록 전 길이에 놓는다 — 먼 모서리에서 피복만큼 들어온 곳부터 끝까지,
+//     간격으로 나누고 남는 길이는 양 끝 칸에 반씩 (143.5 + 94@125 + 143.5). 양 끝 철근은 1Cycle.
+//   시점·종점경사 철근은 이음선과 나란히 피복 위치부터 'n@간격' — 직구간 철근과 겹친다 (n = ⌈W·cot/간격⌉ + 1, 부체#3: 4@125).
+//   Cycle 은 구간마다 1Cycle 부터 돌아가며 맡는다.
 // 배치 규칙: 기준선 위에서 블록 시점 이음선부터 피복(배근설정 철근피복 '평면도 측면')만큼 떨어진 곳에 첫 철근,
 // 이후 시점경사 → 직구간 → 종점경사 순서로 각 구간의 '개수@간격' 만큼 이어서 놓는다.
 // 각 위치의 철근은 배치옵션 Cycle 을 1, 2, (3, 4) 순서로 돌아가며 맡는다 (간격 = 1000 / Σ 단위폭당 개수).
@@ -86,8 +92,49 @@ function zoneLens(c, bi, st, fr, ref) {
     return { Ltot, Ls, Le, en };
 }
 
+/** 겹침 배치를 쓰는 블록인가 (사보강 '전체' 이고 시점·종점경사 구간이 하나라도 있을 때) */
+export function overlapDefault(c, bi = 0) {
+    const st = getSettings(c, bi);
+    if (st.skew && st.skew !== '전체') return false;
+    return zonesOf(c, bi, st).some(z => (z.id === 'start' || z.id === 'end') && z.enabled);
+}
+
+/** 겹침 배치의 틀: 기준선 위 직구간 범위 [t0, t1], 이음선 쪽 피복 c0·c1, 사각 벌어짐 dS·dE */
+function overlapSpan(c, bi, st, fr, ref) {
+    const en = Object.fromEntries(zonesOf(c, bi, st).map(z => [z.id, z.enabled]));
+    const cov = planCover(st);
+    const vref = refV(fr, ref);
+    const far = (cot) => Math.abs(cot) * Math.max(fr.vR - vref, vref - fr.vL);
+    const dS = far(fr.cot0), dE = far(fr.cot1);
+    const c0 = cov / fr.sin0, c1 = cov / fr.sin1;
+    return { en, cov, vref, dS, dE, c0, c1, t0: dS + c0, t1: fr.lenAt(vref) - dE - c1, Lref: fr.lenAt(vref) };
+}
+
 /** 기본 배치 (구간별 개수@간격) */
 export function defaultPlanZones(c, bi = 0, ref = '암거중심') {
+    const st = getSettings(c, bi);
+    const fr = blockFrame(c, bi);
+    const sp = Math.round(planSpacing(st) * 10) / 10;
+    if (overlapDefault(c, bi)) {
+        const o = overlapSpan(c, bi, st, fr, ref);
+        const len = Math.max(0, o.t1 - o.t0);
+        const n = Math.floor(len / sp + 1e-6);
+        const rem = Math.round((len - n * sp) * 10) / 10;
+        const straight = [];
+        if (n >= 2 && rem > 1) { const e = Math.round((sp + rem / 2) * 10) / 10; straight.push({ n: 1, s: e }, { n: n - 2, s: sp }, { n: 1, s: e }); }
+        else if (n > 0) straight.push({ n, s: sp });
+        const skewN = (on, cot) => (on && Math.abs(cot) > 1e-9 ? Math.ceil(fr.W * Math.abs(cot) / sp - 1e-6) + 1 : 0);
+        return {
+            start: { segs: [{ n: skewN(o.en.start, fr.cot0), s: sp }] },
+            straight: { segs: straight.length ? straight : [{ n: 0, s: sp }] },
+            end: { segs: [{ n: skewN(o.en.end, fr.cot1), s: sp }] },
+        };
+    }
+    return seqZones(c, bi, ref);
+}
+
+/** 이어 놓기 기본 배치 (시점경사 → 직구간 → 종점경사) */
+function seqZones(c, bi, ref) {
     const st = getSettings(c, bi);
     const fr = blockFrame(c, bi);
     const sp = Math.round(planSpacing(st) * 10) / 10;
@@ -107,18 +154,23 @@ export function defaultPlanZones(c, bi = 0, ref = '암거중심') {
 }
 
 export function defaultPlan(c, bi = 0) {
-    return { view: 'top', ref: REF_OPTS[0], zones: defaultPlanZones(c, bi, REF_OPTS[0]) };
+    return { view: 'top', ref: REF_OPTS[0], zones: defaultPlanZones(c, bi, REF_OPTS[0]), overlap: overlapDefault(c, bi) };
 }
 
 /** 저장값 + 기본값 */
 export function getPlan(c, bi = 0) {
     const s = c && c.rebar && c.rebar.plan && c.rebar.plan[bi];
     const ref = (s && s.ref) || REF_OPTS[0];
-    const d = { view: 'top', ref, zones: defaultPlanZones(c, bi, ref) };
+    const ov = overlapDefault(c, bi);
+    const d = { view: 'top', ref, zones: defaultPlanZones(c, bi, ref), overlap: ov };
     if (!s) return d;
+    // 저장된 구간값이 있으면 그때의 배치 방식(overlap)을 따른다 — 예전 저장값은 이어 놓기
+    const stored = s.zones && ZONE_ORDER.some(z => s.zones[z] && Array.isArray(s.zones[z].segs));
+    if (!stored) return { ...d, view: s.view || 'top' };
     const zones = {};
-    for (const z of ZONE_ORDER) zones[z] = s.zones && s.zones[z] && Array.isArray(s.zones[z].segs) ? s.zones[z] : d.zones[z];
-    return { view: s.view || 'top', ref, zones };
+    const seq = !s.overlap && ov ? seqZones(c, bi, ref) : d.zones;
+    for (const z of ZONE_ORDER) zones[z] = s.zones[z] && Array.isArray(s.zones[z].segs) ? s.zones[z] : seq[z];
+    return { view: s.view || 'top', ref, zones, overlap: !!s.overlap && ov };
 }
 
 /**
@@ -133,6 +185,34 @@ export function planPositions(c, bi = 0, plan) {
     const vref = refV(fr, plan.ref);
     const en = Object.fromEntries(zonesOf(c, bi, st).map(z => [z.id, z.enabled]));
     const cycles = cyclesOf(st);
+    if (plan.overlap) {
+        const o = overlapSpan(c, bi, st, fr, plan.ref);
+        const segsOf = (z) => (en[z] && plan.zones[z] && plan.zones[z].segs) || [];
+        const run = (z, t0, dir) => {
+            const out = [];
+            const segs = segsOf(z);
+            if (!segs.some(sg => (sg.n | 0) > 0)) return out;
+            let t = t0;
+            out.push({ t, zone: z });
+            for (const sg of segs) for (let k = 0; k < (sg.n | 0); k++) { t += dir * n0(sg.s); out.push({ t, zone: z }); }
+            return out;
+        };
+        const S = run('start', o.c0, 1), M = run('straight', o.t0, 1), E = run('end', o.Lref - o.c1, -1).reverse();
+        const cyc = (arr) => arr.forEach((q, i) => { q.cycle = cycles[i % cycles.length]; });
+        cyc(S); cyc(E);
+        // 직구간: 양 끝 맞춤 칸(한 칸짜리 구간)의 바깥 철근은 1Cycle, 그 안쪽을 1Cycle 부터 돌린다
+        const sg = segsOf('straight').filter(x => (x.n | 0) > 0);
+        const headAdj = sg.length > 1 && (sg[0].n | 0) === 1, tailAdj = sg.length > 1 && (sg[sg.length - 1].n | 0) === 1;
+        M.forEach((q, i) => {
+            if (headAdj && i === 0) q.cycle = cycles[0];
+            else if (tailAdj && i === M.length - 1) q.cycle = cycles[0];
+            else q.cycle = cycles[(i - (headAdj ? 1 : 0)) % cycles.length];
+        });
+        const pos = [...S, ...M, ...E];
+        pos.forEach((q, i) => { q.k = i; });
+        const endT = M.length ? M[M.length - 1].t + o.dE + o.c1 : o.Lref;
+        return { fr, st, sp: planSpacing(st), cov, vref, pos, total: endT, avail: o.Lref, overlap: true };
+    }
     const pos = [];
     let t = cov;
     let first = true;

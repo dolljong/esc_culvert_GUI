@@ -10,7 +10,7 @@ import { Drawing, COLOR, fmtLen } from '../cad/drawing.js';
 import { getSettings, zonesOf, mainBarLayout, getRebarCommon } from '../calc/rebar.js';
 import { horzLayout, horzMarks } from '../calc/rebarHorz.js';
 import {
-    VIEW_OPTS, REF_OPTS, ZONE_ORDER, ZONE_TITLE, getPlan, defaultPlanZones, planPositions, planBarLine, planCover,
+    VIEW_OPTS, REF_OPTS, ZONE_ORDER, ZONE_TITLE, getPlan, defaultPlanZones, overlapDefault, planPositions, planBarLine, planCover,
 } from '../calc/rebarPlan.js';
 import { ensureSettings, ensure, sameBlockPopup, sameKindBlocks } from './rebarSet.js';
 
@@ -85,19 +85,21 @@ export default {
         const P = planPositions(ctx.c, ctx.bi);
         const cnt = {};
         for (const q of P.pos) cnt[q.zone] = (cnt[q.zone] || 0) + 1;
-        const used = P.pos.length ? P.pos[P.pos.length - 1].t + P.cov : 0;
+        const used = P.overlap ? P.total : P.pos.length ? P.pos[P.pos.length - 1].t + P.cov : 0;
         el.appendChild(h('div', { class: 'note' }, [
             `* 기준위치(${(store.get(pp) || {}).ref || REF_OPTS[0]})에서 측정. 평면 배치간격 ${fmtLen(P.sp)} mm (모든 Cycle), 측면피복 ${P.cov} mm.`,
             h('br'),
             `  철근 개수: ${ZONE_ORDER.filter(z => cnt[z]).map(z => `${ZONE_TITLE[z]} ${cnt[z]}`).join(', ') || '-'} / 배치 합계 ${fmtLen(used)} mm, 블록 길이(기준선) ${fmtLen(P.avail)} mm`,
             Math.abs(used - P.avail) > Math.max(5, P.sp) ? h('span', { style: { color: '#c00' } }, '  ← 배치 합계가 블록 길이와 다릅니다.') : '',
+            P.overlap ? h('br') : '',
+            P.overlap ? '  사각 블록(겹침 배치): 직구간 철근은 블록 전 길이, 시점·종점경사 철근은 이음선과 나란히 겹쳐 놓습니다.' : '',
         ]));
     },
 
     footer(el, ctx, tab) {
         const pp = ensurePlan(ctx);
         el.appendChild(h('label', {}, ['기준위치 ', bSelect(`${pp}.ref`, REF_OPTS, {
-            onChange: (v) => store.transact(() => { store.set(`${pp}.ref`, v); store.set(`${pp}.zones`, defaultPlanZones(ctx.c, ctx.bi, v)); }),
+            onChange: (v) => store.transact(() => { store.set(`${pp}.ref`, v); store.set(`${pp}.zones`, defaultPlanZones(ctx.c, ctx.bi, v)); store.set(`${pp}.overlap`, overlapDefault(ctx.c, ctx.bi)); }),
         })]));
         el.appendChild(button('구간추가', () => setSegCount(ctx, tab, (store.get(`${pp}.zones.${tab}.segs`) || []).length + 1)));
         el.appendChild(button('구간삭제', () => setSegCount(ctx, tab, (store.get(`${pp}.zones.${tab}.segs`) || []).length - 1)));
@@ -111,6 +113,7 @@ export default {
     defaults(ctx) {
         const pp = ensurePlan(ctx);
         store.set(`${pp}.zones`, defaultPlanZones(ctx.c, ctx.bi, store.get(`${pp}.ref`) || REF_OPTS[0]));
+        store.set(`${pp}.overlap`, overlapDefault(ctx.c, ctx.bi));
     },
 
     draw(ctx, tab) { return planDrawing(ctx.p, ctx.c, ctx.bi, { view: viewOf(ctx), zone: tab }); },

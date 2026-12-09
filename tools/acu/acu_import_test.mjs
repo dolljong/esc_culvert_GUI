@@ -41,6 +41,14 @@ for (const t of cases) {
     if (t.bed && r.bedrock !== t.bed) errs.push(`기반암 ${r.bedrock}`);
     if (t.nu && r.nuSoil !== t.nu) errs.push(`ν ${r.nuSoil}`);
     if (t.site && r.site !== t.site) errs.push(`지반종류 ${r.site}`);
+    // 부체#3: 평면 주철근 위치 107 (직구간 1C 50 + 2C 47, 사각 구간 5씩 겹침 — P3-14)
+    if (t.f === B3) {
+        globalThis.localStorage = globalThis.localStorage || { getItem: () => null, setItem() {}, removeItem() {} };
+        const RP = await import(pathToFileURL(path.join(root, 'js/calc/rebarPlan.js')).href);
+        const cn = RP.planCounts(c, 0);
+        const tot = Object.values(cn).reduce((a, z) => a + Object.values(z).reduce((x, y) => x + y, 0), 0);
+        if (tot !== 107 || cn.straight[1] !== 50 || cn.straight[2] !== 47 || cn.start[1] + cn.start[2] !== 5) errs.push(`평면 위치 ${JSON.stringify(cn)}`);
+    }
     if (t.H == null) { console.log(errs.length ? 'FAIL' : 'ok  ', path.basename(t.f), errs.join('; ')); if (errs.length) fail++; continue; }
     if (r.H !== t.H || r.UT !== t.UT || r.LT !== t.LT) errs.push(`단면 ${r.H}/${r.UT}/${r.LT}`);
     if (bl.length !== t.len.length || bl.some((x, i) => !near(x, t.len[i]))) errs.push(`블록 ${bl.join(',')}`);
