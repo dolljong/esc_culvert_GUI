@@ -12,7 +12,7 @@ import { h, button, modal, alertBox } from '../ui/dom.js';
 import { Grid } from '../ui/grid.js';
 import { custom, lbl } from '../ui/cells.js';
 import {
-    quantities, quantityToExcelXml, getQuantityOptions, defaultQuantityOptions,
+    quantities, quantitiesAll, quantityToExcelXml, getQuantityOptions, defaultQuantityOptions,
     BASIS, REBAR_MODES, ASSEMBLY, FORM_TYPES, FORM_PARTS, OUTPUT_ITEMS, CONC_PARTS,
 } from '../calc/quantity.js';
 import { quantityFigure, quantityFigures, quantityFiguresDrawing } from '../draw/quantityDraw.js';
@@ -120,6 +120,29 @@ function doOutput(ctx, tab) {
             lastOut = { result: res, tab, ids, name, ci: ctx.ci };
             status = `출력완료!! (${name}.xls, 시트 ${ids.length}개)`;
             ctx.setHint(status);
+        } catch (e) {
+            console.error(e);
+            status = '출력 오류: ' + e.message;
+            ctx.setHint(status, true);
+        }
+        ctx.rerender();
+    }, 20);
+}
+
+/** 여러 암거 총괄 집계표 (일반 · 철근 · 토공, 공종 × 암거 열) */
+function doOutputAll(ctx) {
+    status = '전체 암거 총괄 집계표 출력중...';
+    ctx.setHint(status);
+    setTimeout(() => {
+        try {
+            const res = quantitiesAll(ctx.p);
+            if (!res.cols.length) throw new Error(res.errors.map(e => `${e.name}: ${e.error}`).join(', ') || '암거 없음');
+            const ids = res.sheets.map(s => s.id);
+            const name = `${((ctx.p.info && ctx.p.info.projectName) || '암거')}_총괄 수량집계표`.replace(/[\\/:*?"<>|]+/g, '_');
+            downloadText(quantityToExcelXml(res, { sheets: ids, title: name }), `${name}.xls`, 'application/vnd.ms-excel');
+            lastOut = { result: res, tab: '*', ids, name, ci: -1 };
+            status = `출력완료!! (${name}.xls, 암거 ${res.cols.length}개${res.errors.length ? `, 실패 ${res.errors.map(e => e.name).join('·')}` : ''})`;
+            ctx.setHint(status, res.errors.length > 0);
         } catch (e) {
             console.error(e);
             status = '출력 오류: ' + e.message;
@@ -389,13 +412,14 @@ export function makeQuantityScreen(tab) {
                 ? `콘크리트 ${T.concrete.toFixed(3)} m³ · 거푸집 ${T.formwork.toFixed(3)} m²`
                 : tab === '공통' ? `철근 ${T.rebar.toFixed(3)} TON (순 ${T.rebarNet.toFixed(3)} / 할증포함 ${T.rebarGross.toFixed(3)})`
                     : `터파기 ${T.excavation.toFixed(3)} m³ · 되메우기 ${T.backfill.toFixed(3)} m³ · 잔토 ${T.surplus.toFixed(3)} m³`;
-            const has = !!(lastOut && lastOut.ci === ctx.ci && lastOut.tab === tab);
+            const has = !!(lastOut && ((lastOut.ci === ctx.ci && lastOut.tab === tab) || lastOut.ci === -1));
             const bottom = h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center', marginTop: '4px', padding: '3px', background: '#dbe7f7', border: '1px solid #9db8de' } }, [
                 h('span', {}, ['화면정렬 : ', radio('v', '수직'), ' ', radio('h', '수평')]),
                 button('수량산출 옵션 선택', () => optionsDialog(ctx)),
                 button('수량 산출', () => { quantityResult(ctx, true); ctx.setHint(`수량을 다시 산출했습니다 (${cache.ms} ms).`); ctx.rerender(); }),
                 button('수량산출서 출력', () => doOutput(ctx, tab), { cls: 'primary', title: 'Excel(.xls) 로 저장' }),
                 button('출력된 삽도 보기', () => figuresDialog(ctx, tab)),
+                ...((ctx.p.culverts || []).length > 1 ? [button('전체 암거 총괄', () => doOutputAll(ctx), { title: '모든 암거의 일반·철근·토공 수량을 암거(STA)별 열로 모은 총괄 집계표 (.xls)' })] : []),
                 button('출력파일 열기', () => openLast(), { disabled: !has }),
                 h('span', { style: { fontSize: '11px', color: '#15284b' } }, `${status}   |   ${sumLine}`),
             ]);

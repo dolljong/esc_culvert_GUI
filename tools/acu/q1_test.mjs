@@ -1,0 +1,60 @@
+// Q-1 여러 암거 총괄 집계표 (quantitiesAll): 수로암거 4개소 .acu 를 한 프로젝트로 모아 열·합계·강종표·Excel 확인
+// node tools/acu/q1_test.mjs   (aculvert/ 샘플이 없으면 예제 2개 암거로)
+globalThis.localStorage = globalThis.localStorage || { getItem: () => null, setItem() {}, removeItem() {} };
+import fs from 'fs';
+import path from 'path';
+import zlib from 'zlib';
+import { fileURLToPath, pathToFileURL } from 'url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const R = (m) => pathToFileURL(path.join(root, 'js', m)).href;
+const M = await import(R('core/model.js'));
+const store = (await import(R('core/store.js'))).default;
+const Q = await import(R('calc/quantity.js'));
+let n = 0, fail = 0;
+const chk = (ok, msg) => { n++; if (!ok) fail++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${msg}`); };
+const near = (a, b) => Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(b));
+
+const D = path.join(root, 'aculvert/수로암거설계자료/02.암거계산서/02.수로암거/INPUT');
+const stas = ['0+237.61/수로암거(STA237)', '0+371.42/수로암거(STA371)', '0+577.39/수로암거(STA577)', '0+767.95/수로암거(STA767)'];
+let p;
+if (fs.existsSync(path.join(D, stas[0] + '.acu'))) {
+    const { importAcu } = await import(R('calc/acuImport.js'));
+    for (const s of stas) {
+        const { project } = await importAcu(fs.readFileSync(path.join(D, s + '.acu')), 'x', (u) => zlib.inflateSync(u));
+        const q = M.normalizeProject(project);
+        q.culverts[0].name = s.slice(0, 8);
+        if (!p) p = q; else p.culverts.push(q.culverts[0]);
+    }
+} else {
+    p = M.normalizeProject(M.exampleProject());
+    const c2 = JSON.parse(JSON.stringify(p.culverts[0]));
+    c2.name = '암거2';
+    p.culverts.push(c2);
+}
+store.replace(M.normalizeProject(p));
+const P = store.project;
+const all = Q.quantitiesAll(P);
+chk(all.errors.length === 0 && all.cols.length === P.culverts.length, `암거 열 ${all.cols.join(', ')}`);
+// 열 값 = 각 암거 단독 산출 총괄집계표 값, 합계 = 열 합
+const singles = P.culverts.map((c, ci) => Q.quantities(P, { ci }));
+let okG = true, okT = true;
+for (const it of all.sheet('m-general').items) {
+    it.vals.forEach((v, k) => { const x = singles[k].sheet('g-total').items.find(y => y.key === it.key); if (!near(v || 0, x ? x.total : 0)) okG = false; });
+    if (!near(it.total, it.vals.reduce((s, v) => s + (v || 0), 0))) okT = false;
+}
+chk(okG && okT, `일반 총괄 ${all.sheet('m-general').items.length}행: 열 = 암거별 총괄집계표, 계 = 열 합`);
+const ge = all.sheet('m-earth');
+chk(ge.items.every(it => it.vals.every((v, k) => { const x = singles[k].sheet('e-total').items.find(y => y.key === it.key); return near(v || 0, x ? x.total : 0); })), `토공 총괄 ${ge.items.length}행`);
+// 철근: 강종 TOTAL NET 열 = 암거별 순중량
+const rb = all.sheet('m-rebar');
+const tot = rb.items.filter(it => /\|TOTAL\|NET\|/.test(it.key));
+const netCol = all.cols.map((_, k) => tot.reduce((s, it) => s + (it.vals[k] || 0), 0));
+chk(netCol.every((v, k) => Math.abs(v - singles[k].totals.rebarNet) < 1e-6), `철근 TOTAL NET ${netCol.map(v => v.toFixed(3)).join(' / ')} = 암거별 순중량`);
+chk(rb.items.some(it => /할증 \d+%/.test(it.sub)), '직경별 NET / 할증 행');
+// 참조 없는 독립 시트 (다른 암거 시트 id 와 섞이지 않음)
+chk(all.sheets.every(s => s.items.every(it => it.refs.every(r => r == null))), '셀 참조 없음');
+const xml = Q.quantityToExcelXml(all, { sheets: all.sheets.map(s => s.id) });
+chk((xml.match(/<Worksheet /g) || []).length === 3 && !/undefined|NaN/.test(xml), 'Excel 3 시트 (일반·철근·토공)');
+console.log(`${n}건 중 실패 ${fail}`);
+process.exit(fail ? 1 : 0);

@@ -1247,6 +1247,57 @@ export function quantities(p, opts = {}) {
     return { ci, name: cname, opts: o, trees, totals, sheets, sheet: (id) => map.get(id) };
 }
 
+/**
+ * 여러 암거 총괄 집계표 (ACulvert '수량집계표': 공종 행 × 암거(STA) 열 + 계).
+ *   m-general : 각 암거 '일반수량 총괄집계표'
+ *   m-rebar   : 강종(SD…)별 직경 NET / 할증 행 × 암거 열 (각 암거 '철근수량 집계표' 합)
+ *   m-earth   : 각 암거 '토공수량 총괄집계표'
+ * 반환은 quantities() 와 같은 꼴 (quantityToExcelXml 에 그대로 넘긴다). 암거 하나가 실패하면 errors 에 적고 건너뛴다.
+ */
+export function quantitiesAll(p, opts = {}) {
+    const list = [], errors = [];
+    const used = new Map();
+    (p.culverts || []).forEach((c, ci) => {
+        try {
+            const r = quantities(p, { ...opts, ci });
+            let nm = r.name;
+            const k = used.get(nm) || 0;
+            used.set(nm, k + 1);
+            if (k) nm = `${nm} (${k + 1})`;
+            list.push({ ci, name: nm, r });
+        } catch (e) { errors.push({ ci, name: c.name || `암거${ci + 1}`, error: e.message }); }
+    });
+    const cols = list.map(x => x.name);
+    const detach = (sh) => { sh.items.forEach(it => { it.refs = it.refs.map(() => null); }); sh.parts = []; return sh; };
+    const gen = detach(summarySheet('m-general', '총괄 일반수량 집계표', '일반', list.map(x => ({ sheet: x.r.sheet('g-total'), name: x.name })), null));
+    const earth = detach(summarySheet('m-earth', '총괄 토공수량 집계표', '토공', list.map(x => ({ sheet: x.r.sheet('e-total'), name: x.name })), null));
+    // 철근: 각 암거 강종표의 직경별 NET·할증 합계 → 암거 열
+    const entries = [];
+    for (const x of list) {
+        const sh = x.r.sheet('c-grade');
+        if (!sh) continue;
+        const acc = new Map();
+        for (const it of sh.items) {
+            const m = /^철근\(SD(\d+)\)\|([^|]+)\|(NET|할증)\|/.exec(it.key);
+            if (!m || m[2] === 'TOTAL') continue;
+            const k = `${m[1]}|${m[2]}`;
+            const e = acc.get(k) || { col: x.name, grade: +m[1], dia: m[2], n: 0, g: 0 };
+            if (m[3] === 'NET') e.n = it.total * K; else e.g = it.total * K;
+            acc.set(k, e);
+        }
+        entries.push(...acc.values());
+    }
+    const rebar = gradeTable('m-rebar', '총괄 철근수량 집계표', entries, cols, null);
+    const sheets = [gen, rebar, earth];
+    const map = new Map(sheets.map(s => [s.id, s]));
+    const sumOf = (sh, grp) => sh.items.filter(r => r.group === grp).reduce((s, r) => s + r.total, 0);
+    return {
+        name: '전체 암거', opts: { ...getQuantityOptions(p, 0), ...opts, refSummary: false, refBasis: false }, cols, errors, sheets, sheet: (id) => map.get(id),
+        culverts: list.map(x => ({ ci: x.ci, name: x.name, totals: x.r.totals })),
+        totals: { concrete: sumOf(gen, '콘크리트'), formwork: sumOf(gen, '거푸집'), rebarNet: list.reduce((s, x) => s + x.r.totals.rebarNet, 0), rebarGross: list.reduce((s, x) => s + x.r.totals.rebarGross, 0) },
+    };
+}
+
 // ── Excel (SpreadsheetML 2003) ───────────────────────────────────────
 
 const xesc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/\n/g, '&#10;');
