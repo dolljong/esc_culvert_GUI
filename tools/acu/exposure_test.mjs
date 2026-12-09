@@ -26,4 +26,9 @@ for (const x of ex.rows) {
 // ACulvert: 상부슬래브 H19 + 배력 H16 → 74.5, 벽체 전면 H16 → 76
 const t = ex.rows.find(x => x.name === '상부슬래브상면');
 chk(t.db === 19 && t.dh === 16 && Math.abs(t.design - 74.5) < 1e-9, `상부슬래브상면 ${t.design} (ACulvert 74.5)`);
+// 면별 노출등급 (화면 입력 env.exposureFace): 방수면 EC3 → tc,min,dur 35, 최소 fck 27. '(공통)' 은 공통 등급
+p.design = p.design || {}; p.design.env = { ...(p.design.env || {}), exposureFace: { topU: 'EC3', leftO: '(공통)' } };
+const ex2 = exposureCheck(p, c, 0);
+const tu = ex2.rows.find(x => x.member === 'top' && x.face === 'U'), lo = ex2.rows.find(x => x.member === 'left' && x.face === 'O');
+chk(tu.cls === 'EC3' && tu.dur === 35 && tu.nominal === 45 && tu.fckMin === 27 && lo.cls === 'EC4', `면별 등급: 상부슬래브 상면 EC3 (공칭 ${tu.nominal}), 좌측벽 배면 (공통) → ${lo.cls}`);
 console.log(`실패 ${fail}`);

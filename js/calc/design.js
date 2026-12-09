@@ -135,7 +135,7 @@ export const DEFAULT_DESIGN = {
         gSteel: 77.0, gRC: 24.5, gMortar: 21.5, gBallast: 19.0, gAsphalt: 22.5, gPlain: 23.0, gWater: 10.0,
         phiAuto: true, phiF: 0.85, phiC: 0.70, phiV: 0.75,
         corrosion: '건조환경',
-        exposure: 'EC4', coverDev: 10, coverAdd: 0,
+        exposure: 'EC4', exposureFace: {}, coverDev: 10, coverAdd: 0,
     },
     seisBox: seisDefault(false),
     seisU: seisDefault(true),

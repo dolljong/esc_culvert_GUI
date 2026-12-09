@@ -16,6 +16,7 @@ import {
 import { liveSurcharge, loadCases } from '../calc/loads.js';
 import { checkCondition } from '../calc/loadHelpers.js';
 import { EXPOSURE_CLASSES } from '../calc/exposure.js';
+const EXPOSURE_FACE_OPTS = ['(공통)', ...EXPOSURE_CLASSES];
 
 
 const TABS = [
@@ -148,6 +149,9 @@ function envRows(ctx) {
     }
     if (d.env.method === '한계상태설계법') {
         rows.push({ g: '기타', a: '노출등급 (KDS 24 14 21 표 4.4-2)', cell: S('env.exposure', EXPOSURE_CLASSES), hint: '계산서 노출등급 장: tc,min,dur·최소 fck·설계등급. 수로암거 ACulvert 기본 EC4' });
+        // 면별 노출등급 (L-7): '(공통)' 이면 위 노출등급. ACulvert 는 방수면(외면)을 EC3 등으로 따로 둔다
+        const FACE = [['topU', '상부슬래브 상면'], ['topL', '상부슬래브 하면'], ['bottomU', '하부슬래브 상면'], ['bottomL', '하부슬래브 하면'], ['leftO', '좌측벽체 배면'], ['leftI', '좌측벽체 전면'], ['rightO', '우측벽체 배면'], ['rightI', '우측벽체 전면']];
+        for (const [k, nm] of FACE) rows.push({ g: '기타', a: `  노출등급 — ${nm}`, cell: S(`env.exposureFace.${k}`, EXPOSURE_FACE_OPTS), hint: "면별 노출등급. '(공통)' 이면 위의 노출등급을 씁니다 (방수면은 EC3 등으로 낮출 수 있음)" });
         rows.push({ g: '기타', a: '피복 설계편차허용량 Δdev', cell: N('env.coverDev', { dec: 0 }), unit: 'mm', hint: '공칭피복 = tc,min + Δdev' });
         rows.push({ g: '기타', a: '피복 증감량 합계 (Δγ − Δst − Δadd)', cell: N('env.coverAdd', { dec: 0 }), unit: 'mm', hint: 'tc,min,dur 에 더하는 값 (요철·방수·초과강도 등)' });
     } else rows.push({ g: '기타', a: '강재의 부식에 대한 환경조건', cell: S('env.corrosion', CORROSION), hint: 'KCI2003 균열검토의 허용균열폭에 사용' });
