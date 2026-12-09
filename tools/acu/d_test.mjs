@@ -240,4 +240,23 @@ if (fs.existsSync(a371)) {
     chk(on.c1 && on.c2 && Math.abs(on.c1.x - on.c2.x) < 1 && on.c1.y - on.c2.y > 100 && on.g.x < on.c1.x - 100 && !on.d.overflow, `열 배치: CYCLE-1/2 세로 (x ${Math.round(on.c1.x)}, y ${Math.round(on.c1.y)} / ${Math.round(on.c2.y)})`);
     chk(Math.abs(off.c1.y - off.c2.y) < 1 && off.c2.x > off.c1.x + 100, '열 배치 끔: 종전 가로 배치');
 }
+// P3-9 (나머지): 측구 상세 (횡단 제원), 1Cycle 이음 교대 표현
+{
+    const CG = await import(R('calc/crossGeom.js'));
+    const p = M.normalizeProject(M.exampleProject());
+    const c = p.culverts[0];
+    const cr = CG.normalizeCross(c, c.cross, 0);
+    cr.all = true;
+    c.cross = cr;
+    c.rebar = c.rebar || {};
+    p.output = { drawing: { culverts: { 0: { struct: { show: { altLap: true, c2: false, c3: false, c4: false } } } } } };
+    store.replace(p);
+    const all = SH.flatSheets(SH.listSheets(store.project));
+    const g1 = txt(all.find(x => /일반도\(1\)/.test(x.title)).build());
+    const hasDitch = CG.normalizeCross(c, c.cross, 0).cells.some(cl => cl.segs.some(sg => /측구/.test(sg.kind)));
+    chk(!hasDitch || g1.some(t => /^측구2? 상세$/.test(t)), `일반도 측구 상세 (횡단 제원 측구 ${hasDitch ? '있음' : '없음'})`);
+    const s1 = all.find(x => /BLOCK1 구조도 \(1\)/.test(x.title)).build();
+    const a = s1.entities.find(e => e.type === 'text' && /^CYCLE - 1.*교대 배치$/.test(e.str));
+    chk(!!a, '1Cycle 이음 교대 표현 뷰');
+}
 console.log(`${n}건 중 실패 ${fail}`);

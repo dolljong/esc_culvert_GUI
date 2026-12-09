@@ -43,6 +43,7 @@ import { getWingRebar, wingCoverOf, zonePositions, wingBars, haunchBarLine, body
 import { getApproach, approachPlan, approachSection, dowelVertical } from './approachGeom.js';
 import { hasApproach, getApproachRebar, approachDims, bracketBars, approachLayout } from './approachRebar.js';
 import { getParapet, parapetSide, parapetApplicable } from './parapetGeom.js';
+import { normalizeCross, crossCells, crossShapes, segLengths } from './crossGeom.js';
 import { loadFrame, memberForces } from './rebarForces.js';
 import { blockFrame, zoneSin, planCounts } from './rebarPlan.js';
 import { cipBlockData, cipPileOf, pileList, cipLevels, cipTies } from './cipBars.js';
@@ -155,7 +156,7 @@ export const SETTINGS_UI = {
                     ['check', 'show.expTop', '신축이음 상부상세'], ['check', 'show.expBottom', '신축이음 하부상세'], ['check', 'show.expWall', '신축이음 벽체상세'],
                     ['check', 'show.cjoint', '시공이음 상세'], ['check', 'show.column', '기둥 단면상세'], ['check', 'show.rail', '난간벽 상세'], ['check', 'show.cut', '차수벽 상세'], ['check', 'show.bracket', '브래킷 상세'],
                     ['check', 'show.wingStart', '날개벽 시점 정면도'], ['check', 'show.wingEnd', '날개벽 종점 정면도'], ['check', 'show.wingPlan', '날개벽 평면도'],
-                    ['check', 'show.wingSection', '날개벽 단면도'], ['check', 'show.wingDrain', '날개벽 배수상세도'], ['check', 'show.gutter', '측구2 상세'],
+                    ['check', 'show.wingSection', '날개벽 단면도'], ['check', 'show.wingDrain', '날개벽 배수상세도'], ['check', 'show.gutter', '측구 · 측구2 상세'],
                     ['check', 'show.approach', '접속슬래브 상세'], ['check', 'show.earth', '토공 상세'], ['check', 'show.note', 'Note'],
                 ],
             },
@@ -792,6 +793,47 @@ function medianView(p, c, bi, s) {
     return view(d, s, '중분대 상세');
 }
 
+/**
+ * 측구 상세 (횡단 제원의 측구·측구2 — 지하차도 측구2 는 차도 쪽 b×h 턱): 하부슬래브 + 측구 단면을 잘라 폭·깊이 치수.
+ * 측구2 가 있으면 그것을, 없으면 첫 측구를 그린다. 횡단 제원이 없으면 null.
+ */
+function gutterView(p, c, s) {
+    const cr = normalizeCross(c, c.cross, 0);
+    const { g, cells } = crossCells(c, 0);
+    let hit = null;
+    cells.forEach((cc, i) => {
+        const cell = cr.cells[i];
+        if (!cell || !(cr.all || cell.use)) return;
+        const lens = segLengths(cell, cc.B);
+        let x = cc.x0;
+        lens.forEach((len, k) => {
+            const sg = cell.segs[k], xa = x;
+            x += len;
+            if (len > 0 && (sg.kind === '측구' || sg.kind === '측구2') && (!hit || (hit.sg.kind !== '측구2' && sg.kind === '측구2'))) hit = { cc, cell, sg, xa, xb: x };
+        });
+    });
+    if (!hit) return null;
+    const { cc, cell, sg, xa, xb } = hit;
+    const d = vd(s);
+    drawSection(d, c, 0, { simple: true });
+    const sh = crossShapes(g, cc, cell, g.sec);
+    for (const q of sh.road) d.pline(q.slice(2), { color: COLOR.CYAN, layer: 'ROAD' });
+    for (const q of sh.barriers) d.pline(q, { color: COLOR.CYAN, closed: true, layer: 'ROAD' });
+    for (const q of sh.ditches) d.pline(q, { color: COLOR.CYAN, layer: 'ROAD' });
+    for (const q of sh.links) d.pline(q, { color: COLOR.CYAN, layer: 'ROAD' });
+    const dep = n0(sg.depth), minT = n0(cell.minT), y0 = cc.y0;
+    const out = clipDrawing(d, xa - 500, y0 - n0(g.LT) - 150, xb + 500, y0 + Math.max(minT, 200) + 500);
+    const th = out.textHeight;
+    out.dimH(xa, xb, y0 - dep, y0 - dep - th * 2.2);
+    if (dep > 0) out.dimV(y0 - dep, y0, xb, xb + th * 2.2);
+    if (sg.kind === '측구2') {
+        const dt = cell.detail || {};
+        const b = Math.min(xb - xa, n0(dt.b)), hh = n0(dt.h);
+        if (b > 0 && hh > 0) out.text((xa + xb) / 2, y0 + minT + th * 1.5, `턱 ${Math.round(b)} × ${Math.round(hh)}`, { color: COLOR.GREEN, h: th * 0.8, layer: 'TEXT' });
+    }
+    return view(out, s, sg.kind === '측구2' ? '측구2 상세' : '측구 상세');
+}
+
 function railView(c, kind, s, title) {
     if (!parapetApplicable(c)) return null;
     const pp = getParapet(c);
@@ -983,13 +1025,28 @@ function scaleXDrawing(d, k) {
     return d;
 }
 
+/** 도면 좌우 뒤집기 (x → W − x). 글자는 뒤집지 않고 위치·정렬만 바꾼다 */
+function mirrorXDrawing(d, W) {
+    const sw = { left: 'right', right: 'left' };
+    for (const e of d.entities) {
+        switch (e.type) {
+            case 'line': e.x1 = W - e.x1; e.x2 = W - e.x2; break;
+            case 'pline': case 'hatch': e.pts = e.pts.map(q => [W - q[0], q[1]]); break;
+            case 'circle': e.cx = W - e.cx; break;
+            case 'arc': { e.cx = W - e.cx; const a0 = 180 - e.a1, a1 = 180 - e.a0; e.a0 = a0; e.a1 = a1; break; }
+            case 'text': e.x = W - e.x; if (sw[e.align]) e.align = sw[e.align]; if (e.rot) e.rot = -e.rot; break;
+        }
+    }
+    return d;
+}
+
 const polyLen = (pts) => pts.reduce((a, q, i) => (i ? a + Math.hypot(q[0] - pts[i - 1][0], q[1] - pts[i - 1][1]) : 0), 0);
 
 /**
  * 주철근 조립도. zone = 'straight' | 'start'(시점경사) | 'end'(종점경사)
  * 경사 구간은 이음선과 평행하게 놓인 철근이므로 단면 폭을 1/sinθ 로 늘려 그리고, 기호는 재료표와 같이 -1 / -2 를 붙인다.
  */
-function mainAssemblyView(p, c, bi, cyc, Ss, zone = 'straight') {
+function mainAssemblyView(p, c, bi, cyc, Ss, zone = 'straight', alt = false) {
     const s = Ss.scales.main;
     const d = vd(s);
     const sn = zone === 'straight' ? 1 : zoneSin(blockFrame(c, bi), zone);
@@ -1014,9 +1071,11 @@ function mainAssemblyView(p, c, bi, cyc, Ss, zone = 'straight') {
     safe('우각부 철근', () => drawCornerBars(d, p, c, bi, cyc));
     if (!Ss.show.barLen) d.entities = d.entities.filter(e => !(e.type === 'text' && /^L=/.test(e.str)));
     scaleXDrawing(d, k);
+    // 1Cycle 이음 교대 표현: 이웃 철근은 이음 위치를 좌우 반대로 둔다 → 조립도를 좌우로 뒤집은 그림 (철근 길이·기호는 같다)
+    if (alt) mirrorXDrawing(d, sectionGeom(c, bi).W * k);
     const ctc = mainCtc(p, c, bi);
     const zt = zone === 'start' ? ' : 시점경사' : zone === 'end' ? ' : 종점경사' : '';
-    return view(d, s, `CYCLE - ${cyc}${ctc ? `(@${ctc})` : ''}${zt}`);
+    return view(d, s, `CYCLE - ${cyc}${ctc ? `(@${ctc})` : ''}${zt}${alt ? ' : 교대 배치' : ''}`);
 }
 
 /** 주철근 기본 간격 (철근 배치 직구간 첫 간격, 없으면 배근 설정 ctc) */
@@ -2227,6 +2286,7 @@ export function listSheets(p, opts = {}) {
             if (Sg.show.rail) vs.push(safe('난간벽', () => railView(c, 'rail', Sg.scales.rail, '난간벽 상세')));
             if (Sg.show.cut) vs.push(safe('차수벽', () => railView(c, 'cut', Sg.scales.cut, '차수벽 상세')));
             if (Sg.show.bracket !== false) vs.push(...bodyBracketViews(p, c, Sg.scales.bracket || 30, null));
+            if (Sg.show.gutter) vs.push(safe('측구', () => gutterView(p, c, Sg.scales.gutter || 30)));
             return vs;
         };
         const page2 = () => [...wingGeneralViews(p, c, Sg), ...approachGeneralViews(p, c, Sg), safe('토공', () => earthView(p, c, Sg))];
@@ -2279,7 +2339,8 @@ export function listSheets(p, opts = {}) {
             str.push(mkItem('구조도', T(), (m) => composeSheet(p, c, S, m, [
                 Ss.show.genSection ? safe('일반단면도', () => sectionView(p, c, bi, Ss.scales.genSection, Ss.acuLayout ? '일 반 도' : '일반단면도')) : null,
                 Ss.acuLayout && Ss.show.planSection ? safe('표준단면도', () => sectionView(p, c, bi, Ss.scales.std, '표준단면도')) : null,
-                ...cycs.flatMap((cy, ci2) => [safe(`주철근 ${cy}C`, () => { const v = mainAssemblyView(p, c, bi, cy, Ss); if (v && Ss.acuLayout && ci2 === 0) v.title = `주 철 근 조 립 도 : ${v.title}`; return v; }), ...skewZones(c, bi).map(z => safe(`주철근 ${cy}C ${z}`, () => mainAssemblyView(p, c, bi, cy, Ss, z)))]),
+                ...cycs.flatMap((cy, ci2) => [safe(`주철근 ${cy}C`, () => { const v = mainAssemblyView(p, c, bi, cy, Ss); if (v && Ss.acuLayout && ci2 === 0) v.title = `주 철 근 조 립 도 : ${v.title}`; return v; }), ...skewZones(c, bi).map(z => safe(`주철근 ${cy}C ${z}`, () => mainAssemblyView(p, c, bi, cy, Ss, z))),
+                    Ss.show.altLap && cycs.length === 1 ? safe(`주철근 ${cy}C 교대`, () => mainAssemblyView(p, c, bi, cy, Ss, 'straight', true)) : null]),
                 Ss.show.bmd && first ? safe('BMD', () => forceView(p, c, bi, 'BMD', Ss.scales.bmd)) : null,
                 Ss.show.sfd && first ? safe('SFD', () => forceView(p, c, bi, 'SFD', Ss.scales.sfd)) : null,
                 Ss.show.rail && first ? safe('난간벽', () => railView(c, 'rail', Ss.scales.rail, '난간벽 상세')) : null,
