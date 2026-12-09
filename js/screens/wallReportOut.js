@@ -89,7 +89,7 @@ export default {
         const runBox = box('출력', [
             h('div', { class: 'opt', style: { flexWrap: 'wrap', gap: '6px' } }, [
                 button('미리보기', () => run(ctx, r => previewReport(r)), { cls: 'primary' }),
-                button('출력(P)', () => run(ctx, r => saveExcel(r)), { title: 'Excel(.xls, 텍스트형) 로 저장' }),
+                button('출력(P)', () => run(ctx, r => saveExcel(r)), { title: 'Excel(.xlsx, 표지·목차·그림 포함) 로 저장' }),
                 button('출력파일 열기', () => last && previewReport(last), { disabled: !has }),
                 button('삽입도면 보기', () => (has ? figuresDialog(last) : run(ctx, r => figuresDialog(r)))),
             ]),

@@ -12,7 +12,7 @@
 import store from '../core/store.js';
 import { h, box, button, modal, alertBox } from '../ui/dom.js';
 import { getChecks, sectionName } from '../calc/loadHelpers.js';
-import { CHAPTERS, buildReport, reportToExcelXml, reportDocument, reportFiguresDrawing, chapterFigure } from '../calc/report.js';
+import { CHAPTERS, buildReport, reportToExcelXml, reportToXlsx, reportDocument, reportFiguresDrawing, chapterFigure } from '../calc/report.js';
 import { drawingToSvg } from '../draw/svgExport.js';
 import { drawingToDxf, downloadText } from '../cad/dxfWriter.js';
 import { Drawing } from '../cad/drawing.js';
@@ -102,8 +102,41 @@ export function previewReport(rep, extraButtons = []) {
     return m;
 }
 
-export function saveExcel(rep) {
-    downloadText(reportToExcelXml(rep.report), `${rep.name}.xls`, 'application/vnd.ms-excel');
+/** 그림 → PNG (SVG 를 canvas 에 그려서). 실패하면 null */
+export function rasterDrawing(drawing, width = 1240) {
+    return new Promise((resolve) => {
+        try {
+            const svg = drawingToSvg(drawing, { width });
+            const m = /height="(\d+(?:\.\d+)?)"/.exec(svg);
+            const hgt = m ? Math.max(1, Math.round(+m[1])) : Math.round(width * 0.6);
+            const img = new Image();
+            const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+            img.onload = () => {
+                try {
+                    const cv = document.createElement('canvas');
+                    cv.width = width; cv.height = hgt;
+                    const g = cv.getContext('2d');
+                    g.fillStyle = '#fff'; g.fillRect(0, 0, width, hgt);
+                    g.drawImage(img, 0, 0, width, hgt);
+                    URL.revokeObjectURL(url);
+                    cv.toBlob(async (b) => resolve(b ? { png: new Uint8Array(await b.arrayBuffer()), w: width / 2, h: hgt / 2 } : null), 'image/png');
+                } catch { URL.revokeObjectURL(url); resolve(null); }
+            };
+            img.onerror = () => { URL.revokeObjectURL(url); resolve(null); };
+            img.src = url;
+        } catch { resolve(null); }
+    });
+}
+
+/** 계산서 Excel 저장: .xlsx (표지·목차·상시/지진 시트·그림). 실패하면 .xls(텍스트형) 로 */
+export async function saveExcel(rep) {
+    try {
+        const bytes = await reportToXlsx(rep.report, { raster: (d) => rasterDrawing(d) });
+        downloadText(bytes, `${rep.name}.xlsx`, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    } catch (e) {
+        console.error(e);
+        downloadText(reportToExcelXml(rep.report), `${rep.name}.xls`, 'application/vnd.ms-excel');
+    }
 }
 
 /** 삽입도면 보기 (계산서 삽도 Pic 탭) */
@@ -209,7 +242,7 @@ export default {
         const run = box('출력', [
             h('div', { class: 'opt', style: { flexWrap: 'wrap', gap: '6px' } }, [
                 button('미리보기', () => withBusy(ctx, () => { const r = buildNow(ctx); if (r) { previewReport(r); ctx.rerender(); } }), { cls: 'primary' }),
-                button('출력(P)', () => withBusy(ctx, () => { const r = buildNow(ctx); if (r) { saveExcel(r); ctx.rerender(); } }), { title: 'Excel(.xls, 텍스트형) 로 저장' }),
+                button('출력(P)', () => withBusy(ctx, () => { const r = buildNow(ctx); if (r) { saveExcel(r); ctx.rerender(); } }), { title: 'Excel(.xlsx, 표지·목차·그림 포함) 로 저장' }),
                 button('출력파일 열기', () => last && previewReport(last), { disabled: !has, title: '마지막으로 만든 계산서를 다시 엽니다' }),
                 button('삽입도면 보기', () => withBusy(ctx, () => { const r = (last && last.ci === ctx.ci) ? last : buildNow(ctx); if (r) figuresDialog(r); })),
             ]),

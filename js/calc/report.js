@@ -44,6 +44,7 @@ import { sectionDrawing, drawSection } from '../draw/sectionDraw.js';
 import { sectionPieces } from './sectionPieces.js';
 import { newFrameDrawing, drawModel, drawOutline, drawDiagram, drawLoadCase } from '../draw/frameDraw.js';
 import { drawingToSvg } from '../draw/svgExport.js';
+import { buildXlsx, uniqueSheetName, cellRef } from '../core/xlsxWriter.js';
 
 // ── 장 목록 ──────────────────────────────────────────────────────────
 
@@ -2083,6 +2084,89 @@ export function reportToExcelXml(report) {
 ${styles}
 ${sheets.join('\n')}
 </Workbook>`;
+}
+
+// ── Excel (.xlsx) : 표지·목차·상시/지진 시트 분리·그림 삽입 ─────────────
+
+/** 지진시 절(h2) 판정: '지진' 이 들어가고 '상시' 와 함께 쓴 비교 절은 아니다 */
+const isEqSection = (t) => /지진/.test(t) && !/상시|평상/.test(t);
+
+/** 장 → 시트 단위 [{ name, blocks }]. 상시·지진시 절이 섞인 장은 (상시)/(지진시) 두 시트로 나눈다 */
+export function reportSheetParts(chap) {
+    const secs = [];
+    let cur = { eq: false, blocks: [] };
+    for (const b of chap.blocks) {
+        if (b.t === 'h2') { secs.push(cur); cur = { eq: isEqSection(b.text), blocks: [b] }; } else cur.blocks.push(b);
+    }
+    secs.push(cur);
+    const nEq = secs.filter(x => x.eq).length, nN = secs.filter(x => !x.eq && x.blocks.length).length;
+    if (!nEq || !nN) return [{ name: `${chap.no}.${chap.title}`, title: `${chap.no}. ${chap.title}`, blocks: chap.blocks }];
+    return [
+        { name: `${chap.no}.${chap.title}(상시)`, title: `${chap.no}. ${chap.title} (상시)`, blocks: secs.filter(x => !x.eq).flatMap(x => x.blocks) },
+        { name: `${chap.no}.${chap.title}(지진시)`, title: `${chap.no}. ${chap.title} (지진시)`, blocks: secs.filter(x => x.eq).flatMap(x => x.blocks) },
+    ];
+}
+
+/**
+ * 계산서 → .xlsx (Uint8Array). opts.raster: async (drawing) => { png: Uint8Array, w, h } | null — 그림을 PNG 로 넣는다
+ * (없거나 null 이면 그림 자리에 제목만). opts.figWidth: 그림 폭 px (기본 620)
+ */
+export async function reportToXlsx(report, opts = {}) {
+    const used = new Set();
+    const figW = opts.figWidth || 620;
+    const okS = (t) => (/N\.G/.test(t) ? 'ngText' : /O\.K/.test(t) ? 'okText' : 'eq');
+    const cS = (c) => (c && typeof c === 'object' ? (c.cls === 'ok' ? 'ok' : c.cls === 'ng' ? 'ng' : c.cls === 'num' ? 'num' : 'td') : typeof c === 'number' ? 'num' : 'td');
+    const parts = report.chapters.flatMap(ch => reportSheetParts(ch).map(x => ({ ...x, ch })));
+    for (const x of parts) x.sheet = uniqueSheetName(x.name, used);
+    const coverName = uniqueSheetName('표지', used), tocName = uniqueSheetName('목차', used);
+    // 표지
+    const cover = { name: coverName, cols: [4, 14, 14, 14, 14, 14, 14], rows: [] };
+    for (let i = 0; i < 10; i++) cover.rows.push([]);
+    if (report.project) cover.rows.push({ height: 24, cells: [{ v: report.project, s: 'coverSub', col: 2, across: 5 }] }, []);
+    cover.rows.push({ height: 40, cells: [{ v: report.title, s: 'cover', col: 2, across: 5 }] }, []);
+    if ((report.checkNames || []).length) cover.rows.push({ cells: [{ v: `검토 위치 : ${report.checkNames.join(', ')}`, s: 'coverSub', col: 2, across: 5 }] });
+    // 목차 (하이퍼링크)
+    const toc = { name: tocName, cols: [4, 8, 48, 22], rows: [[{ v: '목    차', s: 'h1', col: 2 }], []], links: [] };
+    for (const x of parts) {
+        const r = toc.rows.length;
+        toc.rows.push([{ v: x.title, s: 'link', col: 2, across: 1 }, { v: x.sheet, s: 'note', col: 4 }]);
+        toc.links.push({ ref: cellRef(r, 1), sheet: x.sheet, text: x.title });
+        for (const sub of x.blocks.filter(b => b.t === 'h2').map(b => b.text)) toc.rows.push([{ v: sub, s: 'note', col: 3 }]);
+    }
+    const sheets = [cover, toc];
+    for (const x of parts) {
+        const rows = [[{ v: x.title, s: 'h1' }], []];
+        const images = [];
+        let maxCols = 1;
+        for (const b of x.blocks) {
+            switch (b.t) {
+                case 'h2': rows.push([{ v: b.text, s: 'h2' }]); break;
+                case 'h3': rows.push([{ v: b.text, s: 'h3', col: 2 }]); break;
+                case 'p': rows.push([{ v: b.text, s: okS(b.text), col: 2 }]); break;
+                case 'eq': case 'eqk': rows.push([{ v: b.text, s: okS(b.text), col: 3 }]); break;
+                case 'note': rows.push([{ v: b.text, s: 'note', col: 2 }]); break;
+                case 'fig': {
+                    let im = null;
+                    if (opts.raster && b.drawing) { try { im = await opts.raster(b.drawing); } catch { im = null; } }
+                    if (im && im.png && im.w > 0 && im.h > 0) {
+                        const w = Math.min(figW, im.w), h = Math.round(im.h * w / im.w);
+                        images.push({ png: im.png, row: rows.length, col: 2, w, h });
+                        for (let k = Math.ceil(h / 20); k > 0; k--) rows.push([]);
+                    }
+                    rows.push([{ v: `[그림 ${b.no}] ${b.title}`, s: 'note', col: 3 }]);
+                    break;
+                }
+                case 'table': {
+                    for (const r of b.head || []) { maxCols = Math.max(maxCols, r.length + 2); rows.push(r.map((c, i) => ({ v: cellText(c), s: 'th', ...(i === 0 ? { col: 3 } : {}) }))); }
+                    for (const r of b.rows) { maxCols = Math.max(maxCols, r.length + 2); rows.push(r.map((c, i) => ({ v: cellText(c), s: cS(c), ...(i === 0 ? { col: 3 } : {}) }))); }
+                    rows.push([]);
+                    break;
+                }
+            }
+        }
+        sheets.push({ name: x.sheet, cols: [3, 3, ...Array.from({ length: Math.max(1, maxCols - 2) }, () => 14)], rows, images });
+    }
+    return buildXlsx({ title: report.title, sheets });
 }
 
 // ── 출력 화면 미리보기 그림 (장별 대표 그림, 계산서 전체를 만들지 않고) ──────
