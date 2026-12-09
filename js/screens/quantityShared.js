@@ -12,7 +12,7 @@ import { h, button, modal, alertBox } from '../ui/dom.js';
 import { Grid } from '../ui/grid.js';
 import { custom, lbl } from '../ui/cells.js';
 import {
-    quantities, quantitiesAll, quantityToExcelXml, getQuantityOptions, defaultQuantityOptions,
+    quantities, quantitiesAll, quantityToXlsx, getQuantityOptions, defaultQuantityOptions,
     BASIS, REBAR_MODES, DOWEL_RULES, SPACER_RULES, NONWOVEN_RULES, ASSEMBLY, FORM_TYPES, FORM_PARTS, OUTPUT_ITEMS, CONC_PARTS,
 } from '../calc/quantity.js';
 import { quantityFigure, quantityFigures, quantityFiguresDrawing } from '../draw/quantityDraw.js';
@@ -103,6 +103,8 @@ function outputIds(ctx, tab, res) {
     return flatten(res.trees[tab]).filter(n => isOn(map, n.id)).map(n => n.id);
 }
 
+const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
 function fileBase(ctx, tab) {
     return `${(ctx.c.name || '암거')}_${tab}수량 산출서`.replace(/[\\/:*?"<>|]+/g, '_');
 }
@@ -115,11 +117,11 @@ function doOutput(ctx, tab) {
     ctx.setHint(status);
     setTimeout(() => {
         try {
-            const xml = quantityToExcelXml(res, { sheets: ids });
+            const xml = quantityToXlsx(res, { sheets: ids });
             const name = fileBase(ctx, tab);
-            downloadText(xml, `${name}.xls`, 'application/vnd.ms-excel');
+            downloadText(xml, `${name}.xlsx`, XLSX_MIME);
             lastOut = { result: res, tab, ids, name, ci: ctx.ci };
-            status = `출력완료!! (${name}.xls, 시트 ${ids.length}개)`;
+            status = `출력완료!! (${name}.xlsx, 시트 ${ids.length}개)`;
             ctx.setHint(status);
         } catch (e) {
             console.error(e);
@@ -140,9 +142,9 @@ function doOutputAll(ctx) {
             if (!res.cols.length) throw new Error(res.errors.map(e => `${e.name}: ${e.error}`).join(', ') || '암거 없음');
             const ids = res.sheets.map(s => s.id);
             const name = `${((ctx.p.info && ctx.p.info.projectName) || '암거')}_총괄 수량집계표`.replace(/[\\/:*?"<>|]+/g, '_');
-            downloadText(quantityToExcelXml(res, { sheets: ids, title: name }), `${name}.xls`, 'application/vnd.ms-excel');
+            downloadText(quantityToXlsx(res, { sheets: ids, title: name }), `${name}.xlsx`, XLSX_MIME);
             lastOut = { result: res, tab: '*', ids, name, ci: -1 };
-            status = `출력완료!! (${name}.xls, 암거 ${res.cols.length}개${res.errors.length ? `, 실패 ${res.errors.map(e => e.name).join('·')}` : ''})`;
+            status = `출력완료!! (${name}.xlsx, 암거 ${res.cols.length}개${res.errors.length ? `, 실패 ${res.errors.map(e => e.name).join('·')}` : ''})`;
             ctx.setHint(status, res.errors.length > 0);
         } catch (e) {
             console.error(e);
@@ -163,10 +165,10 @@ function openLast() {
         onclick: () => { const sec = body.querySelector(`section[data-i="${i}"]`); if (sec) body.scrollTop = sec.offsetTop - body.offsetTop; },
     }, s.name)));
     const m = modal({
-        title: `출력파일 열기 — ${lastOut.name}.xls`, width: 1080, height: 720,
+        title: `출력파일 열기 — ${lastOut.name}.xlsx`, width: 1080, height: 720,
         body: h('div', { style: { display: 'flex', gap: '6px', height: '100%', minHeight: '0' } }, [list, body]),
         buttons: [
-            { text: '다시 저장(.xls)', onClick: () => { downloadText(quantityToExcelXml(lastOut.result, { sheets: lastOut.ids }), `${lastOut.name}.xls`, 'application/vnd.ms-excel'); return false; } },
+            { text: '다시 저장(.xlsx)', onClick: () => { downloadText(quantityToXlsx(lastOut.result, { sheets: lastOut.ids }), `${lastOut.name}.xlsx`, XLSX_MIME); return false; } },
             { text: '닫기', primary: true },
         ],
     });
@@ -442,9 +444,9 @@ export function makeQuantityScreen(tab) {
                 h('span', {}, ['화면정렬 : ', radio('v', '수직'), ' ', radio('h', '수평')]),
                 button('수량산출 옵션 선택', () => optionsDialog(ctx)),
                 button('수량 산출', () => { quantityResult(ctx, true); ctx.setHint(`수량을 다시 산출했습니다 (${cache.ms} ms).`); ctx.rerender(); }),
-                button('수량산출서 출력', () => doOutput(ctx, tab), { cls: 'primary', title: 'Excel(.xls) 로 저장' }),
+                button('수량산출서 출력', () => doOutput(ctx, tab), { cls: 'primary', title: 'Excel(.xlsx) 로 저장' }),
                 button('출력된 삽도 보기', () => figuresDialog(ctx, tab)),
-                ...((ctx.p.culverts || []).length > 1 ? [button('전체 암거 총괄', () => doOutputAll(ctx), { title: '모든 암거의 일반·철근·토공 수량을 암거(STA)별 열로 모은 총괄 집계표 (.xls)' })] : []),
+                ...((ctx.p.culverts || []).length > 1 ? [button('전체 암거 총괄', () => doOutputAll(ctx), { title: '모든 암거의 일반·철근·토공 수량을 암거(STA)별 열로 모은 총괄 집계표 (.xlsx)' })] : []),
                 button('출력파일 열기', () => openLast(), { disabled: !has }),
                 h('span', { style: { fontSize: '11px', color: '#15284b' } }, `${status}   |   ${sumLine}`),
             ]);

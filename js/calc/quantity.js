@@ -10,6 +10,7 @@
 //          산근: items:[{ no, key, group, spec, sub, unit, qty, caps:[{ cap, lines:[{ mark, text, expr, value }] }] }]
 //        tree node = { id (sheet id), label, kind, children }
 //   quantityToExcelXml(result, { sheets:[id] (선택), refSummary, refBasis })  → SpreadsheetML 2003 XML
+//   quantityToXlsx(result, 같은 옵션)  → .xlsx (Uint8Array) — 화면 출력은 이것
 //   evalExpr('10.500 x 0.500 x (9.990 + 9.990) / 2')  산출근거 식 계산 ('x' = 곱하기, { } = 괄호)
 //
 // 산출근거 식은 m 단위 소수 3자리 숫자로 쓰고, 수량은 그 식을 계산한 값이다 (엑셀 수식과 같은 값).
@@ -26,6 +27,7 @@ import { getParapet, parapetSide, parapetApplicable } from './parapetGeom.js';
 import { excavationAt, getEarthwork, digStages } from './earthwork.js';
 import { scheduleSummary } from './barSchedule.js';
 import { pileBlock } from './pileFound.js';
+import { buildXlsx, uniqueSheetName, cellRef } from '../core/xlsxWriter.js';
 import { pileList } from './cipBars.js';
 import { normDia, barInfo, DIAS, diaLabel, fyOfCat } from './rebar.js';
 import { getDesign } from './design.js';
@@ -1594,6 +1596,84 @@ export function quantityToExcelXml(result, opts = {}) {
 ${styles}
 ${ws.join('\n')}
 </Workbook>`;
+}
+
+/**
+ * 수량산출서 → .xlsx (Uint8Array). 내용·수식 연결은 quantityToExcelXml 과 같다 (산근 수량 = 산식, 계 = SUM, 집계 = 산근·집계 시트 참조).
+ * opts: { sheets:[id], refSummary, refBasis, title }
+ */
+export function quantityToXlsx(result, opts = {}) {
+    const o = { refSummary: result.opts.refSummary, refBasis: result.opts.refBasis, ...opts };
+    const want = opts.sheets ? new Set(opts.sheets) : null;
+    const rank = (s) => ({ 일반: 0, 공통: 1, 토공: 2 }[s.tab] ?? 3) * 10 + (s.id.endsWith('total') ? 0 : s.kind === '집계' ? 1 : 2);
+    const list = result.sheets.filter(s => !want || want.has(s.id)).slice().sort((a, b) => rank(a) - rank(b));
+    const used = new Set();
+    const names = new Map(list.map(s => [s.id, uniqueSheetName(s.name, used)]));
+    const A1 = (r, c) => cellRef(r - 1, c - 1);    // 1부터 → 'D5'
+    const addr = new Map();
+    for (const s of list) {
+        if (s.kind === '산근') {
+            let r = 4;
+            for (const it of s.items) {
+                r++;
+                for (const cp of it.caps) { r++; r += cp.lines.length; }
+                r++;
+                addr.set(`${s.id}|${it.key}`, { r: r - 1, c: 4 });
+                r++;
+            }
+        } else s.items.forEach((it, i) => addr.set(`${s.id}|${it.key}`, { r: 4 + i, c: 5 + s.cols.length }));
+    }
+    const ref = (rf) => {
+        if (!rf || !names.has(rf.sheet)) return null;
+        const a = addr.get(`${rf.sheet}|${rf.key}`);
+        if (!a) return null;
+        const target = result.sheet(rf.sheet);
+        if (target.kind === '산근' && !o.refBasis) return null;
+        if (target.kind === '집계' && !o.refSummary) return null;
+        return `'${names.get(rf.sheet).replace(/'/g, "''")}'!${A1(a.r, a.c)}`;
+    };
+    const num = (v, s, f) => (f ? { v: +(+v || 0).toFixed(6), f, s } : v == null || v === '' ? { s } : { v: typeof v === 'number' ? +v.toFixed(6) : v, s });
+    const tx = (v, s = 'td') => (v == null || v === '' ? { s } : { v: String(v), s });
+    const sheets = [];
+    for (const s of list) {
+        const rows = [];
+        let cols;
+        if (s.kind === '산근') {
+            cols = [24, 6, 70, 16, 8];
+            rows.push({ height: 22, cells: [{ v: s.name, s: 'h1', across: 4 }] }, []);
+            rows.push(['공 종', '', '산 출 근 거', '수 량', '단위'].map(t => ({ v: t || ' ', s: 'th' })));
+            let r = 4;
+            for (const it of s.items) {
+                rows.push([tx(`${it.no}. ${it.group}`, 'grp'), tx(''), tx(it.sub ? `[${it.sub}]` : ''), tx(''), tx('')]); r++;
+                const first = r + 1;
+                let firstCap = true;
+                for (const cp of it.caps) {
+                    rows.push([tx(firstCap && it.spec ? `(${it.spec})` : ''), tx(''), tx(cp.cap), tx(''), tx('')]); r++;
+                    firstCap = false;
+                    for (const ln of cp.lines) {
+                        r++;
+                        rows.push([tx(''), tx(ln.mark, 'tdc'), tx(ln.text), o.refBasis ? num(ln.value, 'qnum', exprFormula(ln.expr)) : num(ln.value, 'qnum'), tx('')]);
+                    }
+                }
+                r++;
+                rows.push([tx(''), tx(''), tx('계', 'qsum'), o.refBasis ? num(it.qty, 'qsumnum', `SUM(${A1(first, 4)}:${A1(r - 1, 4)})`) : num(it.qty, 'qsumnum'), tx(it.unit, 'qsum')]);
+                rows.push([]); r++;
+            }
+        } else {
+            const nc = s.cols.length;
+            cols = [20, 18, 14, 7, ...s.cols.map(() => 14), 16];
+            rows.push({ height: 22, cells: [{ v: s.name, s: 'h1', across: 4 + nc }] }, []);
+            rows.push(['공 종', '규 격', '구 분', '단위', ...s.cols, '합 계'].map(t => ({ v: t || ' ', s: 'th' })));
+            s.items.forEach((it, i) => {
+                const r = 4 + i;
+                const vals = it.vals.map((v, k) => (v == null ? tx('-', 'tdc') : num(v, 'qnum', ref(it.refs[k]))));
+                const tot = nc ? num(it.total, 'qsumnum', `SUM(${A1(r, 5)}:${A1(r, 4 + nc)})`) : num(it.total, 'qsumnum');
+                rows.push([tx(it.group, 'grp'), tx(it.spec), tx(it.sub), tx(it.unit, 'tdc'), ...vals, tot]);
+            });
+        }
+        sheets.push({ name: names.get(s.id), cols, rows, landscape: true });
+    }
+    return buildXlsx({ title: opts.title || `${result.name} 수량산출서`, sheets });
 }
 
 /** 시트 그대로 텍스트 표 (미리보기/검증용) */

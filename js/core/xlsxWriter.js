@@ -4,7 +4,7 @@
 //   sheet = { name, cols: [폭(문자)], rows: [row], images: [{ png: Uint8Array, row, col, w, h (px) }],
 //             links: [{ ref: 'B3', sheet: '대상 시트명', text }], landscape }
 //   row   = [cell] | { height, cells: [cell] }
-//   cell  = null | string | number | { v, s: 스타일 이름, col: 1부터 열 번호(생략시 다음 열), across: 병합 열 수 }
+//   cell  = null | string | number | { v, f: 수식(A1 꼴, '=' 없이 — v 는 계산된 값), s: 스타일 이름, col: 1부터 열 번호(생략시 다음 열), across: 병합 열 수 }
 // 스타일 이름: STYLE_NAMES 참조 (td, th, num, ok, ng, h1, h2, h3, eq, okText, ngText, note, cover, coverSub, link)
 
 const enc = new TextEncoder();
@@ -61,14 +61,16 @@ const XF = [
     ['okText', 5, 0, 0, ''], ['ngText', 6, 0, 0, ''], ['note', 7, 0, 0, ''], ['th', 9, 2, 1, 'center'], ['td', 8, 0, 1, ''],
     ['num', 8, 0, 1, 'right'], ['ok', 10, 0, 1, 'center'], ['ng', 11, 0, 1, 'center'], ['cover', 12, 0, 0, 'center'],
     ['coverSub', 13, 0, 0, 'center'], ['link', 14, 0, 0, ''],
+    // 수량산출서: 소수 3자리 수량, 계 행, 공종 이름
+    ['qnum', 8, 0, 1, 'right', 164], ['qsum', 9, 2, 1, 'center'], ['qsumnum', 9, 2, 1, 'right', 164], ['grp', 9, 0, 1, ''], ['tdc', 8, 0, 1, 'center'],
 ];
 export const STYLE_NAMES = XF.map(x => x[0]);
 const XFI = Object.fromEntries(XF.map((x, i) => [x[0], i]));
 
 function stylesXml() {
-    const xfs = XF.map(([, f, fill, b, al]) => `<xf numFmtId="0" fontId="${f}" fillId="${fill}" borderId="${b}" xfId="0"${f ? ' applyFont="1"' : ''}${fill ? ' applyFill="1"' : ''}${b ? ' applyBorder="1"' : ''} applyAlignment="1"><alignment vertical="center"${al ? ` horizontal="${al}"` : ''}${al === 'center' && b ? ' wrapText="1"' : ''}/></xf>`).join('');
+    const xfs = XF.map(([, f, fill, b, al, nf]) => `<xf numFmtId="${nf || 0}"${nf ? ' applyNumberFormat="1"' : ''} fontId="${f}" fillId="${fill}" borderId="${b}" xfId="0"${f ? ' applyFont="1"' : ''}${fill ? ' applyFill="1"' : ''}${b ? ' applyBorder="1"' : ''} applyAlignment="1"><alignment vertical="center"${al ? ` horizontal="${al}"` : ''}${al === 'center' && b && f !== 8 ? ' wrapText="1"' : ''}/></xf>`).join('');
     return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="${FONTS.length}">${FONTS.join('')}</fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE8EEF7"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left style="thin"><color auto="1"/></left><right style="thin"><color auto="1"/></right><top style="thin"><color auto="1"/></top><bottom style="thin"><color auto="1"/></bottom><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="${XF.length}">${xfs}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="#,##0.000"/></numFmts><fonts count="${FONTS.length}">${FONTS.join('')}</fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE8EEF7"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left style="thin"><color auto="1"/></left><right style="thin"><color auto="1"/></right><top style="thin"><color auto="1"/></top><bottom style="thin"><color auto="1"/></bottom><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="${XF.length}">${xfs}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
 }
 
 const colName = (n) => { let s = ''; for (n++; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + (n - 1) % 26) + s; return s; };
@@ -88,7 +90,8 @@ function sheetXml(sh, drawingRel) {
             if (c && c.v != null && c.v !== '') {
                 const s = XFI[c.s || (typeof c.v === 'number' ? 'num' : 'Default')] ?? 0;
                 const r = cellRef(ri, ci);
-                cx.push(typeof c.v === 'number' && isFinite(c.v) ? `<c r="${r}" s="${s}"><v>${c.v}</v></c>` : `<c r="${r}" s="${s}" t="inlineStr"><is><t xml:space="preserve">${xe(c.v)}</t></is></c>`);
+                if (c.f) cx.push(`<c r="${r}" s="${s}"><f>${xe(c.f)}</f>${typeof c.v === 'number' && isFinite(c.v) ? `<v>${c.v}</v>` : ''}</c>`);
+                else cx.push(typeof c.v === 'number' && isFinite(c.v) ? `<c r="${r}" s="${s}"><v>${c.v}</v></c>` : `<c r="${r}" s="${s}" t="inlineStr"><is><t xml:space="preserve">${xe(c.v)}</t></is></c>`);
                 if (c.across > 0) merges.push(`${r}:${cellRef(ri, ci + c.across)}`);
             } else if (c && c.s) cx.push(`<c r="${cellRef(ri, ci)}" s="${XFI[c.s] ?? 0}"/>`);
             ci += 1 + (c && c.across > 0 ? c.across : 0);

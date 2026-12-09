@@ -150,5 +150,15 @@ if (P.culverts.length === 4) {
     const all7 = Q.quantitiesAll(store.project);
     chk(all7.sheet('m-general').items.some(it => it.group === '스치로폴'), '총괄 집계도 ACulvert 이름');
 }
+// 수량 xlsx: 시트 수·수식 수가 .xls(XML) 출력과 같다
+{
+    const r = Q.quantities(store.project, { ci: 0 });
+    const bytes = Q.quantityToXlsx(r, {});
+    const xml = Q.quantityToExcelXml(r, {});
+    const txt = Buffer.from(bytes).toString('latin1');
+    const nSheet = (txt.match(/xl\/worksheets\/sheet\d+\.xml/g) || []).length / 2;   // 로컬 헤더 + 중앙 디렉터리
+    const nF = (txt.match(/<f>/g) || []).length, nFx = (xml.match(/ss:Formula=/g) || []).length;
+    chk(bytes[0] === 0x50 && bytes[1] === 0x4b && nSheet === r.sheets.length && nF === nFx && nF > 0, `수량 xlsx: 시트 ${nSheet}, 수식 ${nF} (.xls ${nFx})`);
+}
 console.log(`${n}건 중 실패 ${fail}`);
 process.exit(fail ? 1 : 0);
