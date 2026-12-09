@@ -21,7 +21,13 @@ import { shearDims } from './shearBars.js';
 
 export const CTC_OPTS = [100, 125, 150, 200, 250, 300];
 export const COVER_ROWS = [['front', '날개벽전면', 80], ['back', '날개벽배면', 80], ['top', '날개벽상면', 80], ['bottom', '날개벽하면', 80], ['end', '날개벽끝단', 80], ['inner', '벽체내측', 80], ['railTop', '난간벽상면', 50], ['railSide', '난간벽측면', 50]];
-export const MARK_ROWS = [['main', '날개벽철근', 'WR'], ['shear', '전단철근', 'WS'], ['haunch', '헌치철근', 'WH'], ['rail', '난간벽철근', 'WN']];
+// 옹벽식 벽체·기초·활동방지벽: 빈칸이면 날개벽철근 기호 (ACulvert: W / F / K)
+export const MARK_ROWS = [['main', '날개벽철근', 'WR'], ['shear', '전단철근', 'WS'], ['haunch', '헌치철근', 'WH'], ['rail', '난간벽철근', 'WN'], ['wall', '옹벽식 벽체', ''], ['foot', '옹벽식 기초', ''], ['key', '옹벽식 활동방지벽', '']];
+/** 옹벽식 부위 기호 (빈칸 → 날개벽철근 기호) */
+export function wallMarks(marks) {
+    const m = marks || {};
+    return { wall: m.wall || m.main, foot: m.foot || m.main, key: m.key || m.main };
+}
 
 const n0 = (v) => (v != null && v !== '' && isFinite(+v) ? +v : 0);
 
@@ -284,32 +290,33 @@ export function wingBars(p, c, key) {
         const ctc = n0(r.std) || 250;
         const nL = Math.max(1, Math.floor((L - 2 * cv.end) / ctc) + 1);
         const m = r.main;
+        const wm = wallMarks(marks);
         const hV = [s0, s1].map(s => s.WH - cv.top - cv.bottom);
         if (m.wall.place) {
             const leg = 12 * barD(m.wall.back) + 150;
-            add({ desc: '벽체 배면 주철근', prefix: marks.main, dia: m.wall.back, shape: 2, dims: { A: Math.round(Math.max(...hV)), B: Math.round(leg) }, vars: hV[0] !== hV[1] ? { a: Math.round(Math.min(...hV)) } : {}, count: nL, main: true });
-            if (n0(m.wall.dR) > 0) add({ desc: '벽체 배면 주철근(2Cycle)', prefix: marks.main, dia: m.wall.back, shape: 2, dims: { A: Math.round(Math.max(...hV) - n0(m.wall.dR)), B: Math.round(leg) }, count: nL, main: true });
-            add({ desc: '벽체 전면 주철근', prefix: marks.main, dia: m.wall.front, shape: 2, dims: { A: Math.round(Math.max(...hV)), B: Math.round(leg) }, vars: hV[0] !== hV[1] ? { a: Math.round(Math.min(...hV)) } : {}, count: nL, main: true });
+            add({ desc: '벽체 배면 주철근', prefix: wm.wall, dia: m.wall.back, shape: 2, dims: { A: Math.round(Math.max(...hV)), B: Math.round(leg) }, vars: hV[0] !== hV[1] ? { a: Math.round(Math.min(...hV)) } : {}, count: nL, main: true });
+            if (n0(m.wall.dR) > 0) add({ desc: '벽체 배면 주철근(2Cycle)', prefix: wm.wall, dia: m.wall.back, shape: 2, dims: { A: Math.round(Math.max(...hV) - n0(m.wall.dR)), B: Math.round(leg) }, count: nL, main: true });
+            add({ desc: '벽체 전면 주철근', prefix: wm.wall, dia: m.wall.front, shape: 2, dims: { A: Math.round(Math.max(...hV)), B: Math.round(leg) }, vars: hV[0] !== hV[1] ? { a: Math.round(Math.min(...hV)) } : {}, count: nL, main: true });
         }
         const Wf = [s0, s1].map(s => s.W - 2 * cv.end);
         if (m.foot.place) {
             const topW = m.foot.gap ? [s0, s1].map(s => s.B2 + s.B3 - cv.end) : Wf;
-            add({ desc: '기초 상면 주철근', prefix: marks.main, dia: m.foot.top, shape: 1, dims: { A: Math.round(Math.max(...topW)) }, vars: topW[0] !== topW[1] ? { a: Math.round(Math.min(...topW)) } : {}, count: nL, main: true });
-            add({ desc: '기초 하면 주철근', prefix: marks.main, dia: m.foot.bottom, shape: 1, dims: { A: Math.round(Math.max(...Wf)) }, vars: Wf[0] !== Wf[1] ? { a: Math.round(Math.min(...Wf)) } : {}, count: nL, main: true });
+            add({ desc: '기초 상면 주철근', prefix: wm.foot, dia: m.foot.top, shape: 1, dims: { A: Math.round(Math.max(...topW)) }, vars: topW[0] !== topW[1] ? { a: Math.round(Math.min(...topW)) } : {}, count: nL, main: true });
+            add({ desc: '기초 하면 주철근', prefix: wm.foot, dia: m.foot.bottom, shape: 1, dims: { A: Math.round(Math.max(...Wf)) }, vars: Wf[0] !== Wf[1] ? { a: Math.round(Math.min(...Wf)) } : {}, count: nL, main: true });
         }
         const hz = r.horz;
         const Lh = L - 2 * cv.end;
         const nWall = Math.max(1, Math.floor(avg(s0.hStem, s1.hStem) / (n0(hz.wall.ctc) || 300)) + 1);
-        if (hz.wall.back) add({ desc: '벽체 배면 수평철근', prefix: marks.main, dia: hz.wall.back, shape: 1, dims: { A: Math.round(Lh) }, count: nWall, main: false, long: true });
-        if (hz.wall.front) add({ desc: '벽체 전면 수평철근', prefix: marks.main, dia: hz.wall.front, shape: 1, dims: { A: Math.round(Lh) }, count: nWall, main: false, long: true });
+        if (hz.wall.back) add({ desc: '벽체 배면 수평철근', prefix: wm.wall, dia: hz.wall.back, shape: 1, dims: { A: Math.round(Lh) }, count: nWall, main: false, long: true });
+        if (hz.wall.front) add({ desc: '벽체 전면 수평철근', prefix: wm.wall, dia: hz.wall.front, shape: 1, dims: { A: Math.round(Lh) }, count: nWall, main: false, long: true });
         const nFoot = Math.max(1, Math.floor(avg(Wf[0], Wf[1]) / (n0(hz.foot.ctc) || 300)) + 1);
-        if (hz.foot.back) add({ desc: '기초 상면 배력철근', prefix: marks.main, dia: hz.foot.back, shape: 1, dims: { A: Math.round(Lh) }, count: nFoot, main: false, long: true });
-        if (hz.foot.front) add({ desc: '기초 하면 배력철근', prefix: marks.main, dia: hz.foot.front, shape: 1, dims: { A: Math.round(Lh) }, count: nFoot, main: false, long: true });
+        if (hz.foot.back) add({ desc: '기초 상면 배력철근', prefix: wm.foot, dia: hz.foot.back, shape: 1, dims: { A: Math.round(Lh) }, count: nFoot, main: false, long: true });
+        if (hz.foot.front) add({ desc: '기초 하면 배력철근', prefix: wm.foot, dia: hz.foot.front, shape: 1, dims: { A: Math.round(Lh) }, count: nFoot, main: false, long: true });
         if (s0.key && hz.key) {
             const kp = s0.key;
             const T = Math.abs(kp[2][1]), Wk = Math.abs(kp[1][0] - kp[0][0]);
-            if (hz.key.v) add({ desc: '활동방지벽 수직철근', prefix: marks.main, dia: hz.key.v, shape: 3, dims: { A: Math.round(T + s0.BF2 - 160), B: Math.round(Wk - 160), C: Math.round(T + s0.BF2 - 160) }, count: Math.max(1, Math.floor(Lh / (n0(hz.key.ctc) || 300)) + 1), main: false });
-            if (hz.key.h) add({ desc: '활동방지벽 수평철근', prefix: marks.main, dia: hz.key.h, shape: 1, dims: { A: Math.round(Lh) }, count: 2 * Math.max(1, Math.floor((T - 80) / (n0(hz.key.ctc) || 300)) + 1), main: false, long: true });
+            if (hz.key.v) add({ desc: '활동방지벽 수직철근', prefix: wm.key, dia: hz.key.v, shape: 3, dims: { A: Math.round(T + s0.BF2 - 160), B: Math.round(Wk - 160), C: Math.round(T + s0.BF2 - 160) }, count: Math.max(1, Math.floor(Lh / (n0(hz.key.ctc) || 300)) + 1), main: false });
+            if (hz.key.h) add({ desc: '활동방지벽 수평철근', prefix: wm.key, dia: hz.key.h, shape: 1, dims: { A: Math.round(Lh) }, count: 2 * Math.max(1, Math.floor((T - 80) / (n0(hz.key.ctc) || 300)) + 1), main: false, long: true });
         }
         const sh = r.shear;
         for (const [k, t, T, len] of [['wall', '벽체', avg(s0.B3, s1.B3), avg(s0.hStem, s1.hStem)], ['foot', '기초', avg(s0.BF1, s1.BF1), avg(s0.W, s1.W)]]) {
