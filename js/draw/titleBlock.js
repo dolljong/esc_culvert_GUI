@@ -21,7 +21,7 @@ export function defaultTitleFields() {
     return {
         mainTitle: '', subTitle: '', stage: '실시설계', field: '토목',
         builder: '', designer: '', vScale: '', hScale: '', distance: '',
-        section: '제0공구', project: '고속도로건설공사', name2: '', name1: '',
+        section: '제0공구', project: '고속도로건설공사', name2: '', name1: '', classCode: '',
         rev: [
             { date: '00/00/00', content: '', author: '', checker: '', approver: '' },
             { date: '', content: '', author: '', checker: '', approver: '' },
@@ -33,10 +33,18 @@ export function defaultTitleFields() {
 export const TITLE_FIELD_ROWS = [
     ['mainTitle', '주타이틀'], ['subTitle', '부타이틀'], ['stage', '설계 및 시공단계'], ['field', '분야명'],
     ['builder', '시공회사'], ['designer', '설계회사'], ['vScale', '수직 축척'], ['hScale', '수평 축척'],
-    ['distance', '이정거리'], ['section', '공구명(하단)'], ['project', '공사명(하단)'], ['name2', '도면명2(도면명)'], ['name1', '도면명1(시설명)'],
+    ['distance', '이정거리'], ['classCode', '통합건설정보분류코드'], ['section', '공구명(하단)'], ['project', '공사명(하단)'], ['name2', '도면명2(도면명)'], ['name1', '도면명1(시설명)'],
     ['rev.0.date', '1차 개정날짜'], ['rev.0.content', '1차 개정내용'], ['rev.0.author', '1차 작성자'], ['rev.0.checker', '1차 검토자(설계자)'], ['rev.0.approver', '1차 확인자'],
     ['rev.1.date', '2차 개정날짜'], ['rev.1.content', '2차 개정내용'], ['rev.1.author', '2차 작성자'], ['rev.1.checker', '2차 검토자(설계자)'], ['rev.1.approver', '2차 확인자'],
 ];
+
+/** 축척 칸 문자: 수평·수직 축척 입력값 → 'H=1:100  V=1:20' (숫자만 넣으면 1: 을 붙인다, 하나만 있으면 그 값만) */
+export function scaleFieldText(f) {
+    const one = (v) => { const t = String(v == null ? '' : v).trim(); return !t ? '' : /^\d+(\.\d+)?$/.test(t) ? `1:${t}` : t.replace(/^S\s*=\s*/i, ''); };
+    const h = one(f && f.hScale), v = one(f && f.vScale);
+    if (h && v) return `H=${h}  V=${v}`;
+    return h ? `H=${h}` : v ? `V=${v}` : '';
+}
 
 function cellText(d, x0, x1, y0, y1, str, st, h = 2.6, align = 'center') {
     if (str == null || str === '') return;
@@ -113,12 +121,16 @@ export function drawSheetFrame(d, info = {}) {
     cellText(d, X(385), X(403), y0, y1, '단 계', LBL, 2.2);
     cellText(d, X(403), X(430), y0, y1, f.stage || '', VAL, 2.2);
     cellText(d, X(430), X(448), y0, y1, '축 척', LBL, 2.2);
-    const sc = [f.hScale, f.vScale].filter(Boolean).join('  ') || info.scaleText || '';
+    const sc = scaleFieldText(f) || info.scaleText || '';
     cellText(d, X(448), X(560), y0, y1, sc, VAL, 2.4);
     cellText(d, X(560), X(578), y0, y1, '일 자', LBL, 2.2);
     cellText(d, X(578), X(640), y0, y1, info.date || '', VAL, 2.2);
     cellText(d, X(640), X(670), y0, y1, '도면번호', LBL, 2.2);
-    cellText(d, X(670), X(811), y0, y1, info.number || '', { color: 7, layer: 'FRAME-TEXT' }, 3);
+    // 도면번호 | 통합건설정보분류코드 (ACulvert KHC 도각 오른쪽 아래 칸)
+    vline(725, y0, y1); vline(757, y0, y1);
+    cellText(d, X(670), X(725), y0, y1, info.number || '', { color: 7, layer: 'FRAME-TEXT' }, 3);
+    cellText(d, X(725), X(757), y0, y1, '통합건설정보분류코드', LBL, 1.6);
+    cellText(d, X(757), X(811), y0, y1, f.classCode || '', VAL, 2.4);
 
     // ── 도면 제목 / 사업명 (위) ──
     const yT = Y1 - 9;

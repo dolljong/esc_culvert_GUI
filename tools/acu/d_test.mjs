@@ -208,4 +208,22 @@ if (fs.existsSync(a371)) {
     chk(nSlope(on) === 2 && nSlope(off) === 0, `성토라인 표시 켬 ${nSlope(on)} / 끔 ${nSlope(off)}`);
     chk(nDim(dim) > nDim(on), `성토라인 치수 ${nDim(on)} → ${nDim(dim)}`);
 }
+// P3-10: 표제란 분류코드·H/V 축척, 뷰 제목 글자 높이, 다웰바 상세(ST PIPE·TAR PAPER), 조립도 우각부 철근 기호
+{
+    const AG = await import(R('calc/approachGeom.js'));
+    const p = M.normalizeProject(M.exampleProject());
+    p.culverts[0].approach = AG.defaultApproach(p.culverts[0]);
+    for (const a of p.culverts[0].approach.list) a.dowel = { type: '암거타입', dia: 'D25', ctc: 400, len: 400 };
+    p.output = { drawing: { general: { titleTh: 7, fields: { hScale: '100', vScale: '1:20', classCode: 'F1234' } } } };
+    store.replace(p);
+    const all = SH.flatSheets(SH.listSheets(store.project));
+    const ap = all.find(x => /접속슬래브 배근도\(1\)/.test(x.title)).build();
+    const tt = txt(ap);
+    chk(['ST PIPE Ø60×300', 'TAR PAPER 4-LAYER', '스티로폼 t=20mm', '다웰바 D25@400'].every(k => tt.includes(k)), '다웰바 상세도 ST PIPE·TAR PAPER·스티로폼');
+    chk(tt.includes('H=1:100  V=1:20') && tt.includes('통합건설정보분류코드') && tt.includes('F1234'), '표제란 H/V 축척·분류코드');
+    const vt = ap.entities.find(e => e.type === 'text' && e.str === '다웰바 상세도');
+    chk(vt && Math.abs(vt.h - 7) < 1e-6, `뷰 제목 글자 높이 ${vt && vt.h} mm`);
+    const s1 = all.find(x => /BLOCK1 구조도 \(1\)/.test(x.title)).build();
+    chk(txt(s1).includes('R1'), '조립도 우각부 철근 기호 R1');
+}
 console.log(`${n}건 중 실패 ${fail}`);

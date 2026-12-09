@@ -23,6 +23,11 @@ const K = 1000;
 export const AP_SIDES = ['좌측', '우측'];
 export const DOWEL_TYPES = ['교량타입', '암거타입'];
 
+/** 다웰바를 브래킷에 세워 묻는 형식인가 (암거타입 또는 길이 600 이하 — ACulvert 수로암거 D25 L=400) */
+export function dowelVertical(dw) {
+    return !!dw && (dw.type === '암거타입' || (n0(dw.len) > 0 && n0(dw.len) <= 600));
+}
+
 export function defaultBracket(kind = '아스콘') {
     return kind === '콘크리트'
         ? { bD1: 0, bD2: 0, bH1: 700, bH2: 300, bH3: 300, bW: 300 }

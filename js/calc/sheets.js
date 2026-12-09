@@ -20,7 +20,7 @@
 //   drawingSettings(p, ci) 가 기본값과 병합해 돌려준다. 항목 정의(설정 창 트리/표)는 SETTINGS_UI.
 
 import { Drawing, COLOR, fmtLen, fmtNum } from '../cad/drawing.js';
-import { drawSheetFrame, defaultTitleFields } from '../draw/titleBlock.js';
+import { drawSheetFrame, defaultTitleFields, scaleFieldText } from '../draw/titleBlock.js';
 import { drawTable, drawNoteBox, drawViewTitle } from '../draw/tableDraw.js';
 import { blocks, jointStations, sectionOf } from '../core/model.js';
 import { sectionGeom, haunchSize } from './sectionGeom.js';
@@ -30,7 +30,7 @@ import { foundRowOfBlock } from './foundType.js';
 import { getHorizontal } from './alignment.js';
 import { drawSection } from '../draw/sectionDraw.js';
 import { drawCulvertPlan, drawCenterLine, drawProfile } from '../draw/planDraw.js';
-import { drawBars, drawBarMarks, drawSpliceTicks, drawDots, drawForceDiagram, drawHaunchBars, BAR_COLOR, OTHER_COLOR } from '../draw/rebarDraw.js';
+import { drawBars, drawBarMarks, drawSpliceTicks, drawDots, drawForceDiagram, drawHaunchBars, drawCornerBars, BAR_COLOR, OTHER_COLOR } from '../draw/rebarDraw.js';
 import { groupShapes, drawBarShapeGroup } from '../draw/barShapes.js';
 import { drawWingsPlan, drawWallPlan, drawIntegralElevation, drawIntegralSection, drawWallSection, drawWallElevation, drawDrainDetail } from '../draw/wingDraw.js';
 import { mainBarLayout, syncMarks, getSettings, cyclesOf, zonesOf, getRebarCommon, materials, normDia, DIAS, barD, hText, fyOfCat } from './rebar.js';
@@ -40,7 +40,7 @@ import { scheduleRows } from './barSchedule.js';
 import { columnWalls, getBeamCol, columnBars, girderBars, girderMembers } from './beamCol.js';
 import { installedWings, wingBlock, wingPlan, integralElevation, wallSection, defaultWallRow, WING_NAMES } from './wingGeom.js';
 import { getWingRebar, wingCoverOf, zonePositions, wingBars, haunchBarLine, bodyWallPlan, horzBarPlan, wingPlanView, wallMarks } from './wingRebar.js';
-import { getApproach, approachPlan, approachSection } from './approachGeom.js';
+import { getApproach, approachPlan, approachSection, dowelVertical } from './approachGeom.js';
 import { hasApproach, getApproachRebar, approachDims, bracketBars, approachLayout } from './approachRebar.js';
 import { getParapet, parapetSide, parapetApplicable } from './parapetGeom.js';
 import { loadFrame, memberForces } from './rebarForces.js';
@@ -65,6 +65,7 @@ export function defaultGeneralSettings() {
     return {
         tableShadow: false, titleShadow: false, noBlock: false,
         fixScale: true,            // 설정 축척 고정: 도곽에 넘쳐도 뷰 축척을 키우지 않는다 (P3-8)
+        titleTh: 5,                // 뷰 제목 글자 높이 (용지 mm). ACulvert 는 7 (축척 글자 5)
         el: 'EL. ', fc: '콘크리트 강도',
         dgk: 'KHCBLKA1-A.dgk', xref: '', prefix: '', size: 'A1',
         serial: '전체',             // 도면 연번: '전체' | '암거별' | '분류별' (암거 안에서 일반도·구조도·기타구조도 따로)
@@ -138,7 +139,7 @@ export const SETTINGS_UI = {
             { group: '콘크리트강도 표기 방법', items: [['radio', 'fc', '콘크리트 강도', '콘크리트 강도'], ['radio', 'fc', '굵은 골재 최대치수', '굵은 골재 최대치수']] },
         ],
         grids: [
-            { head: ['설정 항목', '설정 값'], rows: [['dgk', '도각 파일', 'text'], ['xref', '외부 참조 도각 파일', 'text'], ['prefix', '도면 번호 첫 머리 문자', 'text'], ['serial', '도면 연번', 'select', ['전체', '암거별', '분류별']], ['size', '용지 크기', 'select', ['A1', 'A2', 'A3']]] },
+            { head: ['설정 항목', '설정 값'], rows: [['dgk', '도각 파일', 'text'], ['xref', '외부 참조 도각 파일', 'text'], ['prefix', '도면 번호 첫 머리 문자', 'text'], ['serial', '도면 연번', 'select', ['전체', '암거별', '분류별']], ['titleTh', '뷰 제목 글자 높이 (mm)', 'number'], ['size', '용지 크기', 'select', ['A1', 'A2', 'A3']]] },
             { head: ['설정 항목', '설정 값'], prefix: 'fields', rows: null },     // TITLE_FIELD_ROWS
         ],
     },
@@ -279,7 +280,13 @@ function safe(label, fn) {
     try { return fn(); } catch (e) { console.warn(`[sheets] ${label} 생략:`, e && e.message ? e.message : e); return null; }
 }
 
-const TITLE_H = 12;   // 뷰 제목 공간 (용지 mm)
+// 뷰 제목 글자 높이·공간 (용지 mm) — 도면 일반 설정 titleTh (시트를 만들 때 useTitle 로 맞춘다)
+let TITLE_TH = 5, TITLE_H = 15;
+function useTitle(G) {
+    const v = +(G && G.titleTh);
+    TITLE_TH = v >= 2 && v <= 12 ? v : 5;
+    TITLE_H = TITLE_TH * 3;
+}
 
 function measure(v) {
     if (!v._bb) {
@@ -376,7 +383,7 @@ function packViews(sheet, area, views, G) {
         const s = 1 / v.scale;
         const top = it.yTop - (v.title ? TITLE_H : 0);
         sheet.merge(v._src, it.x - bb.minX * s, top - bb.maxY * s, s);
-        if (v.title) drawViewTitle(sheet, it.x + it.w / 2, top + 1.5, v.title, v.fixed ? (v.scaleText || '') : (v.scaleText || `S=1:${v.scale}`), { box: true, shadow: G.titleShadow, th: 4 });
+        if (v.title) drawViewTitle(sheet, it.x + it.w / 2, top + 1.5, v.title, v.fixed ? (v.scaleText || '') : (v.scaleText || `S=1:${v.scale}`), { box: true, shadow: G.titleShadow, th: TITLE_TH });
     }
     return placed;
 }
@@ -412,6 +419,7 @@ export function sheetRepScale(placed) {
 /** 시트 하나 구성 */
 function composeSheet(p, c, S, meta, views) {
     const G = S.general;
+    useTitle(G);
     const d = new Drawing({ textHeight: PAPER_TH });
     const info = p.info || {};
     const vs = views.filter(Boolean);
@@ -425,7 +433,7 @@ function composeSheet(p, c, S, meta, views) {
     const rep = sheetRepScale(placed);
     // 축척 칸 (표제란) 다시 쓰기: 시트 대표 축척 하나 (용지 면적이 가장 큰 뷰들의 축척, ACulvert 도곽 ×축척)
     const sc = rep ? `S=1:${rep}` : 'NONE';
-    if (!(G.fields && (G.fields.hScale || G.fields.vScale))) {
+    if (!scaleFieldText(G.fields)) {
         // drawSheetFrame 은 scaleText 가 비면 칸을 비워둔다 → 축척 칸 위치에 직접 기입
         const P = fr.W, X0 = 15, sx = (P - 30) / 811;
         d.text(X0 + 504 * sx, 10 + 28 / 6, sc, { color: 6, layer: 'FRAME-TEXT', h: 2.4, valign: 'middle' });
@@ -964,7 +972,9 @@ function mainAssemblyView(p, c, bi, cyc, Ss, zone = 'straight') {
     drawBars(d, lay, lay.bars, { color: BAR_COLOR });
     drawSpliceTicks(d, lay, lay.splices);
     drawBarMarks(d, lay, lay.bars.filter(b => b.layer === 1 || b.piece === 0));
-    if (cyc === 1) drawHaunchBars(d, p, c, bi, 1);
+    // 헌치철근(H)·우각부 철근(R): Cycle 마다 그 Cycle 에 배근된 것 (기호는 재료표와 같음)
+    safe('헌치철근', () => drawHaunchBars(d, p, c, bi, cyc));
+    safe('우각부 철근', () => drawCornerBars(d, p, c, bi, cyc));
     if (!Ss.show.barLen) d.entities = d.entities.filter(e => !(e.type === 'text' && /^L=/.test(e.str)));
     scaleXDrawing(d, k);
     const ctc = mainCtc(p, c, bi);
@@ -1183,6 +1193,7 @@ function detailChunks(rows, per) {
 /** 철근상세 + 재료표 고정 배치 페이지 */
 function detailPage(p, c, S, meta, chunk, allRows, show) {
     const G = S.general;
+    useTitle(G);
     const d = new Drawing({ textHeight: PAPER_TH });
     const info = p.info || {};
     const fr = drawSheetFrame(d, { size: G.size, title: meta.title, projectName: info.projectName, client: info.client, designer: info.designer, contractor: info.contractor, site: info.siteName, name1: c.name, number: meta.number, date: today(), fields: G.fields, dgk: G.dgk });
@@ -1205,10 +1216,10 @@ function detailPage(p, c, S, meta, chunk, allRows, show) {
             const top = A.y + A.h - TITLE_H;
             const sc = Math.min(1, (top - A.y) / Math.max(1, bb.h), (A.w - tW - 10) / Math.max(1, bb.w));
             d.merge(sv.d, A.x - bb.minX * sc, top - bb.maxY * sc, sc);
-            drawViewTitle(d, A.x + bb.w * sc / 2, top + 1.5, '철 근 상 세', '', { box: true, shadow: G.titleShadow, th: 4 });
+            drawViewTitle(d, A.x + bb.w * sc / 2, top + 1.5, '철 근 상 세', '', { box: true, shadow: G.titleShadow, th: TITLE_TH });
         }
     }
-    d.text(15 + 504 * (fr.W - 30) / 811, 10 + 28 / 6, 'NONE', { color: 6, layer: 'FRAME-TEXT', h: 2.4, valign: 'middle' });
+    if (!scaleFieldText(G.fields)) d.text(15 + 504 * (fr.W - 30) / 811, 10 + 28 / 6, 'NONE', { color: 6, layer: 'FRAME-TEXT', h: 2.4, valign: 'middle' });
     finalize(d, G);
     d.sheetScale = 1;
     d.sheetSize = { w: fr.W, h: fr.H };
@@ -1318,6 +1329,7 @@ function frameArea(G) {
  */
 function planDetailPages(rows, G, show) {
     if (!rows.length) return [];
+    useTitle(G);
     const A = frameArea(G);
     const unitM = show.unitM !== false;
     // 재료표 열
@@ -1371,6 +1383,7 @@ function planDetailPages(rows, G, show) {
 /** 계획된 한 장을 도곽에 그린다 */
 function detailPlannedPage(p, c, S, meta, page) {
     const G = S.general;
+    useTitle(G);
     const d = new Drawing({ textHeight: PAPER_TH });
     const info = p.info || {};
     const fr = drawSheetFrame(d, { size: G.size, title: meta.title, projectName: info.projectName, client: info.client, designer: info.designer, contractor: info.contractor, site: info.siteName, name1: c.name, number: meta.number, date: today(), fields: G.fields, dgk: G.dgk });
@@ -1391,9 +1404,9 @@ function detailPlannedPage(p, c, S, meta, page) {
             d.merge(cl.g, A.x + cl.x - cl.bb.minX, yTop - cl.y - cl.bb.maxY);
             wMax = Math.max(wMax, cl.x + (cl.bb.maxX - cl.bb.minX));
         }
-        drawViewTitle(d, A.x + wMax / 2, yTop + 1.5, '철 근 상 세', '', { box: true, shadow: G.titleShadow, th: 4 });
+        drawViewTitle(d, A.x + wMax / 2, yTop + 1.5, '철 근 상 세', '', { box: true, shadow: G.titleShadow, th: TITLE_TH });
     }
-    d.text(15 + 504 * (fr.W - 30) / 811, 10 + 28 / 6, 'NONE', { color: 6, layer: 'FRAME-TEXT', h: 2.4, valign: 'middle' });
+    if (!scaleFieldText(G.fields)) d.text(15 + 504 * (fr.W - 30) / 811, 10 + 28 / 6, 'NONE', { color: 6, layer: 'FRAME-TEXT', h: 2.4, valign: 'middle' });
     finalize(d, G);
     d.sheetScale = 1;
     d.sheetSize = { w: fr.W, h: fr.H };
@@ -1844,6 +1857,44 @@ function dowelDetailView(a, s) {
     const dd = barD(dia) || 25;
     const d = vd(s);
     const th = d.textHeight;
+    // 암거타입(또는 짧은 다웰바): 브래킷에 세워 묻고 슬래브 쪽은 강관 슬리브 — ACulvert '다웰바 상세도' (STA237: D25@400 L=400, ST PIPE Ø60×300, TAR PAPER 4-LAYER, 스티로폼 t=20mm)
+    if (dowelVertical(dw)) {
+        const b = a.bracket || {};
+        const bW = n0(b.bW) || 300, bH2 = n0(b.bH2) || 300, bH3 = n0(b.bH3), H2 = n0(a.H2) || n0(a.H1) || 400;
+        const St = Math.max(10, n0(a.St) || 20), tp = 20;
+        const cy = { color: COLOR.CYAN, layer: 'CONC' }, gr = { color: COLOR.GREEN, h: th * 0.6 };
+        const xr = bW + Math.max(400, bW);                       // 슬래브 절단 위치
+        // 벽체 외면 · 브래킷
+        d.pline([[0, tp + H2 + 250], [0, 0], [bW, 0], [bW, -bH2], [0, -bH2 - bH3], [0, -bH2 - bH3 - 250]], cy);
+        d.pline([[-th * 0.4, -bH2 - bH3 - 250], [th * 0.4, -bH2 - bH3 - 250]], { color: COLOR.GRAY, layer: 'CUT' });
+        // 접속슬래브 (브래킷 위, 벽체와 St 이격)
+        d.pline([[xr, tp], [St, tp], [St, tp + H2], [xr, tp + H2]], cy);
+        d.pline([[xr, tp - th * 0.3], [xr, tp + H2 * 0.45], [xr + th * 0.4, tp + H2 * 0.5], [xr - th * 0.4, tp + H2 * 0.55], [xr, tp + H2 * 0.6], [xr, tp + H2 + th * 0.3]], cy);
+        // 스티로폼 (벽체 ~ 슬래브 끝)
+        d.pline([[0, 0], [St, 0], [St, tp + H2], [0, tp + H2]], { color: COLOR.YELLOW, layer: 'FILL', closed: true });
+        d.line(St / 2, 0, St / 2, tp + H2, { color: COLOR.YELLOW, layer: 'FILL' });
+        // 다웰바 (세움): 절반은 브래킷, 절반은 슬래브
+        const xd = (St + bW) / 2, y0 = -L / 2, y1 = L / 2;
+        d.pline([[xd - dd / 2, y0], [xd + dd / 2, y0], [xd + dd / 2, y1], [xd - dd / 2, y1]], { color: COLOR.MAGENTA, layer: 'REBAR', closed: true });
+        // 강관 슬리브 (슬래브 안)
+        const pD = 60, pL = Math.max(100, Math.min(300, H2 - 50));
+        d.pline([[xd - pD / 2, tp], [xd - pD / 2, tp + pL], [xd + pD / 2, tp + pL], [xd + pD / 2, tp]], { color: BAR_COLOR, layer: 'REBAR' });
+        // TAR PAPER (브래킷 상면, 강관 양옆)
+        for (const [xa, xb] of [[St, xd - pD / 2], [xd + pD / 2, bW]]) {
+            if (xb - xa < 5) continue;
+            d.pline([[xa, 0], [xb, 0], [xb, tp], [xa, tp]], { color: COLOR.BLUE, layer: 'FILL', closed: true });
+            d.line(xa, tp / 2, xb, tp / 2, { color: COLOR.BLUE, layer: 'FILL' });
+        }
+        const xl = -th * 9;
+        d.leader([[St / 2, tp + H2 * 0.8], [xl + th * 6, tp + H2 + th * 2.4], [xl, tp + H2 + th * 2.4]], `스티로폼 t=${Math.round(St)}mm`, gr);
+        d.leader([[xd, y1 - 20], [xl + th * 6, tp + H2 * 0.75], [xl, tp + H2 * 0.75]], `다웰바 ${dia}@${ctc}`, gr);
+        d.leader([[xd - pD / 2, tp + pL * 0.5], [xl + th * 6, tp + H2 * 0.3], [xl, tp + H2 * 0.3]], `ST PIPE Ø${pD}×${pL}`, gr);
+        d.leader([[(St + xd - pD / 2) / 2, tp / 2], [xl + th * 6, -th * 2.4], [xl, -th * 2.4]], 'TAR PAPER 4-LAYER', gr);
+        d.dimV(y0, y1, xr, xr + th * 2.6, `L = ${Math.round(L)}`, { h: th * 0.6 });
+        d.dimH(0, St, tp + H2, tp + H2 + th * 1.6, String(Math.round(St)), { h: th * 0.55 });
+        d.dimH(0, bW, -bH2 - bH3, -bH2 - bH3 - 250 - th * 1.2, undefined, { h: th * 0.55 });
+        return view(d, s, '다웰바 상세도');
+    }
     const H = Math.max(200, dd * 8);
     // 이음부 (줄눈) 와 양쪽 콘크리트
     const gap = 20;
@@ -1890,8 +1941,14 @@ function approachBracketView(c, a, s, withDowel = true, ctx = null, title = '브
         const dw = a.dowel || {};
         const yD = sec.yBr + n0(a.H2) / 2;
         const dl = Math.min(n0(dw.len) || 1000, 1400);
-        d.line(sec.x0 - Math.min(dl / 2, sec.x0 + n0(b.bW)), yD, sec.x0 + dl / 2, yD, { color: COLOR.MAGENTA, layer: 'REBAR', width: 2 });
-        d.leader([[sec.x0 + dl * 0.3, yD], [sec.x0 + dl * 0.3 + th * 2, yTop(sec.x0) + th * 2.5]], `다웰바 ${dw.dia || ''} CTC ${dw.ctc || ''}`, { color: COLOR.GREEN });
+        if (dowelVertical(dw)) {
+            const xd = (sec.x0 + n0(b.bW)) / 2;
+            d.line(xd, sec.yBr - dl / 2, xd, sec.yBr + dl / 2, { color: COLOR.MAGENTA, layer: 'REBAR', width: 2 });
+            d.leader([[xd, sec.yBr + dl * 0.4], [xd + th * 2, yTop(sec.x0) + th * 2.5]], `다웰바 ${dw.dia || ''} CTC ${dw.ctc || ''}`, { color: COLOR.GREEN });
+        } else {
+            d.line(sec.x0 - Math.min(dl / 2, sec.x0 + n0(b.bW)), yD, sec.x0 + dl / 2, yD, { color: COLOR.MAGENTA, layer: 'REBAR', width: 2 });
+            d.leader([[sec.x0 + dl * 0.3, yD], [sec.x0 + dl * 0.3 + th * 2, yTop(sec.x0) + th * 2.5]], `다웰바 ${dw.dia || ''} CTC ${dw.ctc || ''}`, { color: COLOR.GREEN });
+        }
     }
     // 브래킷 철근 (BR: 주철근·폐합스터럽·수평철근), 기호는 재료표 행과 같게
     if (ctx) {

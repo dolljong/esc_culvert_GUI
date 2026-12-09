@@ -8,7 +8,7 @@ import { Drawing, COLOR, fmtLen } from '../cad/drawing.js';
 import { drawSection, sectionTextHeight } from './sectionDraw.js';
 import { frameAxes } from '../calc/sectionGeom.js';
 import { mainBarLayout, syncMarks, pointAt, barInfo, coverOf, barD, faceRefSpan } from '../calc/rebar.js';
-import { haunchBarLayout } from '../calc/rebarHaunch.js';
+import { haunchBarLayout, cornerBarLayout } from '../calc/rebarHaunch.js';
 
 export const BAR_COLOR = 6;      // 자홍
 export const OTHER_COLOR = 1;    // 빨강
@@ -264,6 +264,31 @@ export function drawHaunchBars(d, p, c, bi, cycle = 1, opts = {}) {
         d.text(q[0] + r * 1.3, q[1] - h * 0.2, `L=${fmtLen(b.length)}`, { color: COLOR.GREEN, h, align: 'left', valign: 'top', layer: 'MARK' });
     }
     return hl;
+}
+
+/**
+ * 우각부(단절점부) 철근 (calc/rebarHaunch.cornerBarLayout): 형상 + 기호 원(R1 …)·직경·길이. 같은 기호는 한 번만 표기.
+ */
+export function drawCornerBars(d, p, c, bi, cycle = 1, opts = {}) {
+    const cl = cornerBarLayout(p, c, bi, cycle);
+    for (const b of cl.bars) d.pline(b.pts, { color: opts.color ?? BAR_COLOR, layer: 'REBAR' });
+    if (opts.marks === false) return cl;
+    const th = d.textHeight, r = th * 0.7, h = th * 0.65;
+    const seen = new Set();
+    for (const b of cl.bars) {
+        if (seen.has(b.mark)) continue;
+        seen.add(b.mark);
+        // 모서리 꼭짓점에서 단면 바깥 대각선 쪽으로 인출
+        const top = b.corner[0] === 'T', left = b.corner[1] === 'L';
+        const a = b.pts[Math.floor(b.pts.length / 2) - (b.pts.length % 2 ? 0 : 1)];
+        const q = [a[0] + (left ? -1 : 1) * th * 3.2, a[1] + (top ? 1 : -1) * th * 2.6];
+        d.line(a[0], a[1], q[0] + (left ? r : -r) * 0.7, q[1] + (top ? -r : r) * 0.7, { color: COLOR.RED, layer: 'MARK' });
+        d.bubble(q[0], q[1], b.mark, { r, color: COLOR.RED, textColor: COLOR.GREEN });
+        const al = left ? 'right' : 'left', tx = q[0] + (left ? -1 : 1) * r * 1.3;
+        d.text(tx, q[1] + h * 0.1, b.dia, { color: COLOR.GREEN, h, align: al, valign: 'bottom', layer: 'MARK' });
+        d.text(tx, q[1] - h * 0.2, `L=${fmtLen(b.length)}`, { color: COLOR.GREEN, h, align: al, valign: 'top', layer: 'MARK' });
+    }
+    return cl;
 }
 
 /**

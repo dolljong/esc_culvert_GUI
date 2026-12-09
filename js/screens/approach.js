@@ -13,6 +13,7 @@ import { sectionGeom } from '../calc/sectionGeom.js';
 import {
     AP_SIDES, DOWEL_TYPES, defaultApproach, defaultApproachSlab, approachAll, approachPlan, approachSection,
 } from '../calc/approachGeom.js';
+import { dowelVertical } from '../calc/approachGeom.js';
 
 const selRow = new Map();   // 암거 index → 선택 행
 
@@ -180,7 +181,8 @@ export function drawApproachSection(d, c, a, idx = 0) {
     // 다웰바 (빨간 선)
     const yD = s.yBr + (+a.H2 || 0) / 2;
     const dl = Math.min(+dw.len || 1000, (s.x1 - s.x0) * 0.4);
-    d.line(X(s.x0 + dl / 2), yD, X(Math.max(0, s.x0 - dl / 2)), yD, { color: COLOR.RED, layer: 'REBAR', width: 2 });
+    if (dowelVertical(dw)) { const xd = (s.x0 + bW) / 2, lv = +dw.len || 400; d.line(X(xd), s.yBr - lv / 2, X(xd), s.yBr + lv / 2, { color: COLOR.RED, layer: 'REBAR', width: 2 }); }
+    else d.line(X(s.x0 + dl / 2), yD, X(Math.max(0, s.x0 - dl / 2)), yD, { color: COLOR.RED, layer: 'REBAR', width: 2 });
     d.leader([[X(s.x0 + dl * 0.2), yD], [X(s.x0 + dl * 0.2 + th * 3), s.topNear + th * 3]], `다웰바 ${dw.dia || ''}@${dw.ctc || ''}`, { color: COLOR.GREEN, h: th * 0.7 });
     // 치수
     const yTop = Math.max(s.topNear, s.topFar, g.Htot) + th * 3;
