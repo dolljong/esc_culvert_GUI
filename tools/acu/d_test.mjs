@@ -1,4 +1,4 @@
-// 도면 D-2, D-4 (신축이음·시공이음 상세 표기), D-5 (접속슬래브 배근도), D-6 (옹벽식 날개벽 기호) (옹벽식 날개벽 활동방지벽 상세·주철근 조립도), D-3 (ACulvert 블록 구성: 공통 뷰는 첫 BLOCK, 블록당 4장)
+// 도면 D-2, D-4 (신축이음·시공이음 상세 표기), D-5 (접속슬래브 배근도), D-6 (옹벽식 날개벽 기호), D-7 (표기) (옹벽식 날개벽 활동방지벽 상세·주철근 조립도), D-3 (ACulvert 블록 구성: 공통 뷰는 첫 BLOCK, 블록당 4장)
 globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
 import fs from 'fs'; import zlib from 'zlib'; import path from 'path'; import { pathToFileURL } from 'url';
 const R = (m) => pathToFileURL(path.resolve('js', m)).href;
@@ -76,5 +76,19 @@ if (fs.existsSync(a371)) {
     const w1 = SH.flatSheets(SH.listSheets(store.project)).find(x => /옹벽식\(1\)/.test(x.title));
     const tt = txt(w1.build());
     chk(['단면도 (A-A)', '단면도 (B-B)', '저 판 상 면', '저 판 하 면', 'W1', 'F1'].every(k => tt.includes(k)), '옹벽식 (1) 제목·기호');
+}
+// D-7: 표기 — 1 BLOCK 도 'BLOCK1', '일 반 도', 표준단면도 (1), '상 부 슬 래 브 - 1단', 종단 경사 %
+const a237 = 'aculvert/수로암거설계자료/02.암거계산서/02.수로암거/INPUT/0+237.61/수로암거(STA237).acu';
+if (fs.existsSync(a237)) {
+    const { project } = await importAcu(fs.readFileSync(a237), 'x', (u) => zlib.inflateSync(u));
+    const p = M.normalizeProject(project);
+    p.output = { drawing: { culverts: { 0: { struct: { acuLayout: true } } } } };
+    store.replace(p);
+    const all = SH.flatSheets(SH.listSheets(store.project));
+    const st = all.filter(x => x.category === '구조도');
+    chk(st.length && st.every(x => /^BLOCK1 구조도/.test(x.title)), `1 BLOCK 제목 ${st.map(x => x.title).join(', ')}`);
+    const t1 = txt(st[0].build()), t3 = st[2] ? txt(st[2].build()) : [];
+    chk(t1.includes('일 반 도') && t1.includes('표준단면도') && t3.includes('상 부 슬 래 브 - 1단'), '뷰 제목 · 표준단면도 (1)');
+    chk(txt(all.find(x => x.category === '일반도').build()).some(t => /^-?\d+\.\d{3}%$/.test(t)), '종단면도 경사 %');
 }
 console.log(`${n}건 중 실패 ${fail}`);

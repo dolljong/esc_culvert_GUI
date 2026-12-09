@@ -224,6 +224,17 @@ export function drawProfile(d, p, c, opts = {}) {
             if (bot) d.elMark(X(s), bot[1], bot[1] / K, { h: th * 0.65, down: true });
         }
     });
+    // 블록 종단 경사 (하부슬래브 상면, ACulvert '0.000%')
+    if (opts.slope !== false) {
+        for (const b of bl) {
+            const L = b.sta1 - b.sta0;
+            if (!(Math.abs(L) > 1e-6)) continue;
+            const e0 = elevationAt(al.vip, b.sta0), e1 = elevationAt(al.vip, b.sta1);
+            const pct = (e1 - e0) / L * 100;
+            const xm = (X(b.sta0) + X(b.sta1)) / 2, ym = Y((e0 + e1) / 2);
+            d.text(xm, ym + th * 0.6, `${pct >= 0 ? '' : '-'}${Math.abs(pct).toFixed(3)}%`, { color: COLOR.GREEN, h: th * 0.7, layer: 'TEXT' });
+        }
+    }
     // 블록 치수
     if (opts.dims !== false) {
         const yd = yTag - th * 1.2;

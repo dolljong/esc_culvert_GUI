@@ -183,7 +183,7 @@ export const SETTINGS_UI = {
             },
             { group: '수평/전단 철근', items: [['check', 'show.horz', '수평철근 배근도'], ['check', 'show.shear', '전단철근 배근도']] },
             { group: '철근재료표', items: [['check', 'show.shapes', '철근상세'], ['check', 'show.table', '철근재료표'], ['check', 'show.summary', '재료표 총계']] },
-            { group: '출력옵션-페이지', items: [['radio', 'page', 'BLOCK별 출력', 'block'], ['radio', 'page', '동일 BLOCK 통합 출력', 'merge'], ['check', 'acuLayout', 'ACulvert 구성 (BMD·SFD·난간벽·노트는 첫 BLOCK 만, 수평·전단 시트 생략)']] },
+            { group: '출력옵션-페이지', items: [['radio', 'page', 'BLOCK별 출력', 'block'], ['radio', 'page', '동일 BLOCK 통합 출력', 'merge'], ['check', 'acuLayout', 'ACulvert 구성 (BMD·SFD·난간벽·노트는 첫 BLOCK 만, 수평·전단 시트 생략, 표준단면도는 (1), 뷰 제목·BLOCK1 표기)']] },
             { group: '출력옵션', items: [['check', 'unitM', '재료표 길이 m 단위 출력']] },
         ],
         grids: [
@@ -802,12 +802,13 @@ function forceView(p, c, bi, diag, s) {
 }
 
 function planRebarView(p, c, bi, which, Ss) {
+    const acuNm = { top: '상 부 슬 래 브', bottom: '하 부 슬 래 브', mid: '중 간 슬 래 브' }[which];
     if (!SCR.plan) return null;
     const s = Ss.scales.plan || Ss.scales.base;
     const d = SCR.plan.planDrawing(p, c, bi, { view: which });
     const nm = which === 'top' ? '상부슬래브' : which === 'bottom' ? '하부슬래브' : '중간슬래브';
     const drop = d.entities.filter(e => e.type === 'text' && /철근배치도$/.test(e.str)).map(e => e.str);
-    return view(d, s, `평면 배근도 (${nm})`, { dropText: drop });
+    return view(d, s, Ss.acuLayout ? `${acuNm} - 1단` : `평면 배근도 (${nm})`, { dropText: drop });
 }
 
 function wallRebarView(p, c, bi, member, Ss) {
@@ -1744,8 +1745,8 @@ function bodyBracketViews(p, c, s, rowsOf) {
 
 // ── 시트 목록 ────────────────────────────────────────────────────────
 
-function blockLabel(list, nb) {
-    if (nb <= 1) return '';
+function blockLabel(list, nb, always = false) {
+    if (nb <= 1 && !always) return '';
     return `BLOCK${list.map(b => b + 1).join(',')} `;
 }
 
@@ -1849,7 +1850,7 @@ export function listSheets(p, opts = {}) {
         }
         for (const list of units) {
             const bi = list[0];
-            const lbl = blockLabel(list, nb);
+            const lbl = blockLabel(list, nb, !!Ss.acuLayout);
             let k = 1;
             const T = () => `${lbl}구조도 (${k++})`;
             const st = getSettings(c, bi);
@@ -1857,7 +1858,8 @@ export function listSheets(p, opts = {}) {
             const first = list === units[0] || !Ss.acuLayout;      // ACulvert: 공통 뷰는 첫 BLOCK 에만
             // (1) 주철근 조립도
             str.push(mkItem('구조도', T(), (m) => composeSheet(p, c, S, m, [
-                Ss.show.genSection ? safe('일반단면도', () => sectionView(p, c, bi, Ss.scales.genSection, '일반단면도')) : null,
+                Ss.show.genSection ? safe('일반단면도', () => sectionView(p, c, bi, Ss.scales.genSection, Ss.acuLayout ? '일 반 도' : '일반단면도')) : null,
+                Ss.acuLayout && Ss.show.planSection ? safe('표준단면도', () => sectionView(p, c, bi, Ss.scales.std, '표준단면도')) : null,
                 ...cycs.flatMap(cy => [safe(`주철근 ${cy}C`, () => mainAssemblyView(p, c, bi, cy, Ss)), ...skewZones(c, bi).map(z => safe(`주철근 ${cy}C ${z}`, () => mainAssemblyView(p, c, bi, cy, Ss, z)))]),
                 Ss.show.bmd && first ? safe('BMD', () => forceView(p, c, bi, 'BMD', Ss.scales.bmd)) : null,
                 Ss.show.sfd && first ? safe('SFD', () => forceView(p, c, bi, 'SFD', Ss.scales.sfd)) : null,
@@ -1876,11 +1878,11 @@ export function listSheets(p, opts = {}) {
             ] : [];
             const wallSheet = SCR.plan && SCR.plan.wallDrawing && wallKeys.length > 0;
             if (wallSheet) str.push(mkItem('구조도', T(), (m) => composeSheet(p, c, S, m, [
-                Ss.show.planSection ? safe('표준단면도', () => sectionView(p, c, bi, Ss.scales.std, '표준단면도')) : null,
+                Ss.show.planSection && !Ss.acuLayout ? safe('표준단면도', () => sectionView(p, c, bi, Ss.scales.std, '표준단면도')) : null,
                 ...wallKeys.map(key => safe('벽체 배근도', () => wallRebarView(p, c, bi, key, Ss))),
             ])));
             const planViews = (m) => composeSheet(p, c, S, m, [
-                Ss.show.planSection && !wallSheet ? safe('표준단면도', () => sectionView(p, c, bi, Ss.scales.std, '표준단면도')) : null,
+                Ss.show.planSection && !wallSheet && !Ss.acuLayout ? safe('표준단면도', () => sectionView(p, c, bi, Ss.scales.std, '표준단면도')) : null,
                 Ss.show.planTop && g0 && g0.kind !== 'U' ? safe('상부 평면', () => planRebarView(p, c, bi, 'top', Ss)) : null,
                 Ss.show.planMid && g0 && g0.kind === 'DOUBLE' ? safe('중간 평면', () => planRebarView(p, c, bi, 'mid', Ss)) : null,
                 Ss.show.planBottom ? safe('하부 평면', () => planRebarView(p, c, bi, 'bottom', Ss)) : null,
