@@ -436,6 +436,7 @@ function planView(p, c, Sg) {
         const pl = approachPlan(p, c, a);
         d.pline(pl.poly, { color: COLOR.CYAN, layer: 'APPROACH', closed: true });
         d.pline(pl.inner, { color: COLOR.GREEN, dash: 'hidden', layer: 'HIDDEN' });
+        approachPlanAnnot(d, p, c, a, pl);
     }));
     // 암거 축을 수평으로
     const st = jointStations(c);
@@ -445,10 +446,53 @@ function planView(p, c, Sg) {
     return view(d, s, '평 면 도');
 }
 
+/** 일반도 평면: 접속슬래브 재료·두께·경사·다웰바·사각 표기 (P3-4) */
+function approachPlanAnnot(d, p, c, a, pl) {
+    const th = d.textHeight;
+    const env = getDesign(p).env || {};
+    const fck = +env.fckApproach || +env.fck;
+    const h = getHorizontal(p.alignment);
+    const rot = h.pointAt((pl.staS + pl.staE) / 2).th * 180 / Math.PI;
+    const st = { color: COLOR.GREEN, h: th * 0.8, rot, layer: 'TEXT' };
+    const [cx, cy] = pl.center;
+    const nrm = (rot + 90) * Math.PI / 180;
+    const at = (k) => [cx + Math.cos(nrm) * th * k, cy + Math.sin(nrm) * th * k];
+    const t1 = +a.H1 || 0, t2 = +a.H2 || 0;
+    d.text(...at(1.2), `접속슬래브 (${a.side || '좌측'})`, { ...st, h: th });
+    d.text(...at(0), `fck = ${fck} MPa, t = ${t1 === t2 || !t2 ? t1 : `${t2}~${t1}`}`, st);
+    d.text(...at(-1.2), `S = ${(+a.S || 0).toFixed(3)} %`, st);
+    const dw = a.dowel || {};
+    if (dw.dia) {
+        const mid = pl.inner[Math.floor(pl.inner.length / 2)];
+        const side = a.side === '우측' ? 1 : -1;
+        const q = [mid[0] - Math.cos(nrm) * th * 0.8 * side, mid[1] - Math.sin(nrm) * th * 0.8 * side];
+        d.text(q[0], q[1], `DOWEL BAR ${dw.dia} CTC ${dw.ctc || ''}`, { ...st, h: th * 0.7 });
+    }
+    for (const [e, pt] of [[a.s, pl.inner[0]], [a.e, pl.inner[pl.inner.length - 1]]]) {
+        const ang = +(e && e.ang) || 90;
+        if (Math.abs(ang - 90) > 1e-6) d.text(pt[0], pt[1] + th * 0.5, `θ = ${ang}°`, { ...st, h: th * 0.7 });
+    }
+}
+
+/** 종단면도에 넣을 접속슬래브 범위 (측점·암거 하면 기준 높이 mm) */
+function approachProfileBands(p, c) {
+    if (!hasApproach(c)) return [];
+    const g = sectionGeom(c, 0);
+    const out = [];
+    for (const a of getApproach(c).list) {
+        const pl = approachPlan(p, c, a), sc = approachSection(c, a, g);
+        const s0 = Math.min(pl.staS, pl.staE), s1 = Math.max(pl.staS, pl.staE);
+        if (out.some(b => Math.abs(b.s0 - s0) < 1e-6 && Math.abs(b.s1 - s1) < 1e-6)) continue;
+        const top = Math.max(sc.topNear, sc.topFar), bot = Math.min(sc.topNear - (+a.H2 || +a.H1 || 0), sc.topFar - (+a.H1 || 0));
+        out.push({ s0, s1, top, bot });
+    }
+    return out;
+}
+
 function profileView(p, c, Sg) {
     const s = Sg.scales.base;
     const d = vd(s);
-    drawProfile(d, p, c, { ground: !!Sg.groundInfo });
+    drawProfile(d, p, c, { ground: !!Sg.groundInfo, approaches: safe('접속슬래브 종단', () => approachProfileBands(p, c)) || [] });
     return view(d, s, '종 단 면 도');
 }
 

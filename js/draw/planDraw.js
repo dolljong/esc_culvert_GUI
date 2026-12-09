@@ -193,6 +193,14 @@ export function drawProfile(d, p, c, opts = {}) {
     const refPts = st.map(s => [X(s), Y(elevationAt(al.vip, s))]);
     d.pline(refPts, { color: COLOR.WHITE, dash: 'hidden', layer: 'HIDDEN' });
 
+    // 접속슬래브 (암거 하면 기준 높이 top/bot mm, 측점 s0~s1)
+    for (const ap of opts.approaches || []) {
+        const g0 = sectionGeom(c, 0);
+        const yb = (s) => Y(elevationAt(al.vip, s) - g0.refY / K);
+        const P = [[X(ap.s0), yb(ap.s0) + ap.top], [X(ap.s1), yb(ap.s1) + ap.top], [X(ap.s1), yb(ap.s1) + ap.bot], [X(ap.s0), yb(ap.s0) + ap.bot]];
+        d.pline(P, { color: COLOR.CYAN, layer: 'APPROACH', closed: true });
+        d.text((P[0][0] + P[1][0]) / 2, (P[0][1] + P[1][1]) / 2 + th * 0.4, '접속슬래브', { color: COLOR.GREEN, h: th * 0.7, layer: 'TEXT' });
+    }
     const yMax = Math.max(...topPts.map(q => q[1]));
     const yMin = Math.min(...leanPts.map(q => q[1]));
     // 지층선

@@ -106,4 +106,20 @@ if (fs.existsSync(a371)) {
     const firstOf = (cat) => (all.find(x => x.category === cat) || {}).no;
     chk(firstOf('일반도') === '001' && firstOf('구조도') === '001', '도면 연번 분류별 (일반도·구조도 모두 001 부터)');
 }
+// P3-4: 일반도 접속슬래브 (평면 fck·두께·경사·다웰바·사각, 종단 외곽)
+{
+    const AG = await import(R('calc/approachGeom.js'));
+    const p = M.normalizeProject(M.exampleProject());
+    const c = p.culverts[0];
+    c.approach = AG.defaultApproach(c);
+    c.approach.list[0].s.ang = 75;
+    store.replace(p);
+    const g1 = SH.flatSheets(SH.listSheets(store.project)).find(x => x.category === '일반도');
+    const d = g1.build();
+    const tt = txt(d);
+    const need = ['접속슬래브 (좌측)', '접속슬래브 (우측)', 'S = -4.000 %', 'DOWEL BAR D25 CTC 400', 'θ = 75°', '접속슬래브'];
+    const miss = need.filter(k => !tt.includes(k));
+    chk(!miss.length && tt.some(t => /^fck = \d+ MPa, t = 400$/.test(t)), `일반도 접속슬래브 표기${miss.length ? ' 없음: ' + miss.join(', ') : ''}`);
+    chk(d.entities.filter(e => e.layer === 'APPROACH').length >= 3, `접속슬래브 외곽 (평면 2 + 종단 1) ${d.entities.filter(e => e.layer === 'APPROACH').length}`);
+}
 console.log(`${n}건 중 실패 ${fail}`);
