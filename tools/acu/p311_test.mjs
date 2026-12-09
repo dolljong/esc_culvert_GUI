@@ -1,0 +1,48 @@
+// P3-11: 현장타설말뚝 — 철근 제원(주철근 구간·띠철근·크로스 타이 × 본수), 배근도 시트, 말뚝 수량(본수·연장·콘크리트)
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+import path from 'path'; import { pathToFileURL } from 'url';
+const R = (m) => pathToFileURL(path.resolve('js', m)).href;
+const M = await import(R('core/model.js'));
+const store = (await import(R('core/store.js'))).default;
+const SH = await import(R('calc/sheets.js'));
+const BS = await import(R('calc/barSchedule.js'));
+const CB = await import(R('calc/cipBars.js'));
+const FT = await import(R('calc/foundType.js'));
+const Q = await import(R('calc/quantity.js'));
+let n = 0, fail = 0;
+const chk = (ok, msg) => { n++; if (!ok) fail++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${msg}`); };
+const mk = (pile) => {
+    const p = M.normalizeProject(M.exampleProject());
+    const c = p.culverts[0];
+    const ft = FT.getFoundType(c);
+    ft.rows[0].type = '말뚝기초'; ft.rows[0].pile = pile;
+    c.foundType = ft;
+    store.replace(p);
+    return store.project;
+};
+{
+    const p = mk('현장타설말뚝'), c = p.culverts[0];
+    const piles = CB.pileList(c, 0);
+    const b = CB.cipBlockData(c, 0);
+    const rows = BS.scheduleRows(p, c, 0).filter(r => r.cat === '현장타설말뚝');
+    const z1 = rows.find(r => /주철근 1구간/.test(r.desc)), z2 = rows.find(r => /주철근 2구간/.test(r.desc)), hp = rows.find(r => /띠철근/.test(r.desc)), tie = rows.filter(r => /크로스 타이/.test(r.desc));
+    chk(piles.length > 0 && z1 && z1.count === b.main.ea1 * piles.length, `말뚝 ${piles.length}본, 주철근 1구간 ${z1 && z1.count} = ${b.main.ea1} × ${piles.length}`);
+    const L = piles[0].len, end = L - b.main.dc1;
+    chk(z2 && z2.dims.A === Math.round(end - b.main.L[0]) && z1.dims.A > b.main.L[0] + b.main.uL, `주철근 길이 1구간 ${z1.dims.A} (uL + L1 + 이음), 2구간 ${z2 && z2.dims.A}`);
+    const lv = CB.cipLevels(end, [b.hoop.L1, b.hoop.L2], b.hoop.ctc).length;
+    chk(hp && hp.shape === 12 && hp.count === lv * piles.length, `띠철근 원형 ${hp && hp.count} = ${lv}단 × ${piles.length}`);
+    chk(tie.length > 0 && tie.every(r => r.shape === 9), `크로스 타이 ${tie.map(r => `${r.dims.A}×${r.count}`).join(', ')}`);
+    const sh = SH.flatSheets(SH.listSheets(p)).find(x => /BLOCK1 현장타설말뚝 배근도/.test(x.title));
+    const tt = sh ? sh.build().entities.filter(e => e.type === 'text').map(e => e.str) : [];
+    chk(['말뚝 배치도', '말뚝 측면도', '단면 A-A', '철 근 재 료 표'].every(k => tt.includes(k)) && tt.includes(z1.mark), '배근도 시트: 배치도·측면도·단면·재료표·기호');
+}
+{
+    // 수량: 말뚝 본수·연장 (현장타설말뚝만 콘크리트)
+    const txtOf = (pile) => JSON.stringify(Q.quantities(mk(pile), { ci: 0 }).sheet('g-total'));
+    const a = txtOf('현장타설말뚝'), b = txtOf('타입강관말뚝');
+    chk(/"말뚝"/.test(a) && /말뚝 콘크리트/.test(a) && /현장타설말뚝 Φ1000/.test(a), '총괄집계표: 말뚝 본수·연장·말뚝 콘크리트 (현장타설말뚝)');
+    chk(/"말뚝"/.test(b) && !/말뚝 콘크리트/.test(b) && /타입강관말뚝 Φ508/.test(b), '총괄집계표: 강관말뚝 본수·연장 (콘크리트 없음)');
+    const q0 = Q.quantities(M.normalizeProject(M.exampleProject()), { ci: 0 });
+    chk(!/"말뚝"/.test(JSON.stringify(q0.sheet('g-total'))), '직접기초: 말뚝 항목 없음');
+}
+console.log(`${n}건 중 실패 ${fail}`);

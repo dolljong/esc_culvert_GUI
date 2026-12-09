@@ -34,12 +34,13 @@ import { shearLayout } from './shearBars.js';
 import { columnWalls, getBeamCol, columnBars, girderBars, girderMembers, segPositions } from './beamCol.js';
 import { installedWings, wingBlock } from './wingGeom.js';
 import { wingBars } from './wingRebar.js';
+import { cipBars } from './cipBars.js';
 import { hasApproach, approachBars } from './approachRebar.js';
 import { getApproach } from './approachGeom.js';
 import { etcBars } from './etcRebar.js';
 import { shapeFromPts, shapeLength, hookLen } from './barShapes.js';
 
-export const CATS = ['암거본체', '암거기타', '암거상세부', '보,기둥철근', '날개벽', '접속슬래브'];
+export const CATS = ['암거본체', '암거기타', '암거상세부', '보,기둥철근', '날개벽', '접속슬래브', '현장타설말뚝'];
 const n0 = (v) => (v != null && v !== '' && isFinite(+v) ? +v : 0);
 
 // ── 할증률 ─────────────────────────────────────────────────────────────
@@ -308,6 +309,7 @@ export function generateRows(p, c, bi = 0) {
             });
         }
     } catch (e) { console.warn('[barSchedule] 접속슬래브', e); }
+    try { for (const o of cipBars(p, c, bi)) B.add({ cat: '현장타설말뚝', ...o }); } catch (e) { console.warn('[barSchedule] 현장타설말뚝', e); }
     const mode = B.st.roundLen;
     return B.rows.map(r => computeRow(p, r, mode));
 }

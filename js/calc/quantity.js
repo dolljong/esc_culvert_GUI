@@ -25,6 +25,8 @@ import { hasApproach, approachDims } from './approachRebar.js';
 import { getParapet, parapetSide, parapetApplicable } from './parapetGeom.js';
 import { excavationAt, getEarthwork, digStages } from './earthwork.js';
 import { scheduleSummary } from './barSchedule.js';
+import { pileBlock } from './pileFound.js';
+import { pileList } from './cipBars.js';
 import { normDia, barInfo, DIAS, diaLabel, fyOfCat } from './rebar.js';
 import { getDesign } from './design.js';
 import { blockFrame } from './rebarPlan.js';
@@ -75,7 +77,7 @@ export const OUTPUT_ITEMS = [
     ['nonwoven', '부직포', true], ['spacer', '스페이서', true], ['sealant', '실런트', true], ['waterproof', '아스팔트 방수', true],
     ['form', '거푸집', true], ['dowel', 'DOWEL BAR', true], ['styro', '스티로폼', true], ['mortar', '보호몰탈', false],
     ['shore', '본체 동바리', true], ['cjoint', '시공이음 면정리', true], ['swell', '수팽창성 지수제', true], ['pvc', 'PVC Pipe', true],
-    ['drainBoard', 'Drain Board', true], ['plateLoad', '평판재하시험', true], ['hardener', '표면강화제', false], ['asmGeneral', '철근가공조립 (일반수량)', true],
+    ['drainBoard', 'Drain Board', true], ['plateLoad', '평판재하시험', true], ['hardener', '표면강화제', false], ['asmGeneral', '철근가공조립 (일반수량)', true], ['pile', '말뚝', true],
 ];
 
 /** 콘크리트 부위 [키, 이름] (굵은골재최대치수 / 슬럼프) */
@@ -176,7 +178,7 @@ export const circled = (k) => (k >= 1 && k <= 50 ? [...CIRCLED][k - 1] : `(${k})
 /** 공종 순서 (집계표 정렬) */
 export const GROUP_ORDER = [
     '콘크리트', '콘크리트 타설', '거푸집', '동바리', '비계', '스페이서', '다웰바', '시공이음 면정리', '수팽창성 지수제', '지수판', '실런트',
-    '스티로폼', '시트방수', '아스팔트 방수', '표면강화제', '평판재하시험', '보호몰탈', 'PVC Pipe', '부직포', 'Drain Board', '철근', '철근가공,조립',
+    '스티로폼', '시트방수', '아스팔트 방수', '표면강화제', '평판재하시험', '말뚝', '말뚝 콘크리트', '보호몰탈', 'PVC Pipe', '부직포', 'Drain Board', '철근', '철근가공,조립',
     '터파기', '되메우기', '유용토', '잔토처리', '가시설', '기초잡석', '잡석채움',
 ];
 const gIdx = (g) => { const k = Object.keys(ACU_NAMES).find(x => ACU_NAMES[x] === g); const i = GROUP_ORDER.indexOf(k || g); return i < 0 ? 999 : i; };
@@ -680,6 +682,24 @@ function bodyGeneral(ctx, bi) {
         try { pile = foundRowOfBlock(c, bi).type === '말뚝기초'; } catch { pile = false; }
         if (!pile) S.add({ group: '평판재하시험', unit: '회' }, '(직접기초 블럭)', '1');
     }
+    // 말뚝 (말뚝기초 블록): 본수·연장, 현장타설말뚝은 콘크리트 체적 (P3-11)
+    if (it.pile !== false) {
+        try {
+            const pb = pileBlock(c, bi);
+            const list = pb ? pileList(c, bi) : [];
+            if (list.length) {
+                const D = +pb.spec.D || 0;
+                const spec = `${pb.kind} Φ${Math.round(D)}`;
+                const byLen = new Map();
+                for (const q of list) byLen.set(q.len, (byLen.get(q.len) || 0) + 1);
+                for (const [len, n] of byLen) {
+                    S.add({ group: '말뚝', spec, unit: '본' }, `(L = ${m(len)} m)`, String(n));
+                    S.add({ group: '말뚝', spec: `${spec} 연장`, unit: 'm' }, `(L = ${m(len)} m)`, `${m(len)} x ${n}`);
+                    if (pb.kind === '현장타설말뚝') S.add({ group: '말뚝 콘크리트', spec: `Φ${Math.round(D)}`, unit: 'm³' }, `(L = ${m(len)} m)`, `3.1416 x ${m(D)} x ${m(D)} / 4 x ${m(len)} x ${n}`);
+                }
+            }
+        } catch { /* 말뚝 배치 없음 */ }
+    }
     S.Lv = Lv;
     return S;
 }
@@ -933,7 +953,7 @@ function summarySheet(id, name, tab, parts, fig) {
 
 // ── 공통 (철근) ──────────────────────────────────────────────────────
 
-const BODY_CATS = ['암거본체', '암거기타', '암거상세부', '보,기둥철근'];
+const BODY_CATS = ['암거본체', '암거기타', '암거상세부', '보,기둥철근', '현장타설말뚝'];
 
 function rebarSheets(ctx, sum) {
     const { o } = ctx;

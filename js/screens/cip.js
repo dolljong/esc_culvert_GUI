@@ -9,36 +9,15 @@ import { num, sel, custom } from '../ui/cells.js';
 import { h, box, bCheck, modal } from '../ui/dom.js';
 import { Drawing, COLOR, fmtLen } from '../cad/drawing.js';
 import { REBAR_DIAS, blocks } from '../core/model.js';
-import { blockPileType } from '../calc/foundType.js';
-import { defaultPileSpec } from '../calc/pile.js';
+import { isCipBlock, cipPileOf, defaultCipBlock } from '../calc/cipBars.js';
 
 const TABS = [{ id: 'main', title: '주철근 배치' }, { id: 'hoop', title: '띠철근 배치' }, { id: 'tie', title: '크로스 타이 배치' }];
 const BAR_D = { D10: 9.53, D13: 12.7, D16: 15.9, D19: 19.1, D22: 22.2, D25: 25.4, D29: 28.6, D32: 31.8, D35: 34.9, D38: 38.1, D41: 41.3, D51: 50.8 };
 const barD = (d) => BAR_D[d] || 22;
 const barA = (d) => Math.PI / 4 * barD(d) ** 2;
 
-const isCipBlock = (c, bi) => blockPileType(c, bi) === '현장타설말뚝';
-
-/** 블록 말뚝 제원 (기초부 설정) */
-function pileOf(c, bi) {
-    const s = c.foundation && c.foundation.blocks && c.foundation.blocks[bi] && c.foundation.blocks[bi].spec;
-    const d = defaultPileSpec('현장타설말뚝');
-    return { D: +(s && s.D) || d.D, L: +(s && s.L) || d.L };
-}
-
-export function defaultCipBlock(c, bi) {
-    const { D, L } = pileOf(c, bi);
-    const dc = 150;
-    const ea = Math.max(6, Math.round(Math.PI * (D - 2 * dc) / 200));
-    const L1 = 3000;
-    const half = Math.round((D - 2 * dc) / 2);
-    return {
-        zones: 2, layers: 1,
-        main: { fck: 24, fy: 300, dc1: dc, dia1: 'D25', ea1: ea, uL: 1200, dc2: dc + 100, dia2: 'D22', ea2: Math.max(6, ea - 4), L: [L1, Math.max(0, L - 100 - dc - L1)], dia: ['D22', 'D22'] },
-        hoop: { dia: 'D16', L1: 2 * D, L2: 3000, ctc: [150, 300, 500] },
-        tie: { dia: 'D16', C1: half, B: 0, C: 0, F1: half, E: 0, F: 0, ctc: [150, 300, 500] },
-    };
-}
+const pileOf = cipPileOf;
+export { defaultCipBlock };
 
 function ensure(ctx) {
     const c = ctx.c;

@@ -45,6 +45,8 @@ import { hasApproach, getApproachRebar, approachDims, bracketBars, approachLayou
 import { getParapet, parapetSide, parapetApplicable } from './parapetGeom.js';
 import { loadFrame, memberForces } from './rebarForces.js';
 import { blockFrame, zoneSin, planCounts } from './rebarPlan.js';
+import { cipBlockData, cipPileOf, pileList, cipLevels, cipTies } from './cipBars.js';
+import { footing, pileBlock } from './pileFound.js';
 
 // 화면 모듈에만 있는 그리기 함수 (없으면 해당 도면 생략)
 const SCR = {};
@@ -89,11 +91,11 @@ export function defaultCulvertDrawing() {
                 genSection: true, c1: true, c2: true, c3: true, c4: true, barLen: true, altLap: false, rail: true, bracket: true, cut: true, anti: true,
                 median: true, bmd: true, sfd: true, note: true,
                 planSection: true, planTop: true, planBottom: true, planMid: true, wallL: true, wallR: true, wallIn: true, planToMid: true, planDim: true,
-                horz: true, shear: true, shapes: true, table: true, summary: true,
+                horz: true, shear: true, shapes: true, table: true, summary: true, pile: true,
             },
             planMode: 'split', page: 'block', unitM: true, acuLayout: false,
             colLayout: true,        // 구조도 (1) 열 묶음 배치: 일반도·BMD·SFD / 주철근 조립도(세로) / 상세 (P3-12)
-            scales: { base: 50, main: 50, std: 50, genSection: 100, bmd: 100, sfd: 100, rail: 30, cut: 30, bracket: 30, anti: 30, median: 30, plan: 50, horz: 50, shear: 50, column: 20 },
+            scales: { base: 50, main: 50, std: 50, genSection: 100, bmd: 100, sfd: 100, rail: 30, cut: 30, bracket: 30, anti: 30, median: 30, plan: 50, horz: 50, shear: 50, column: 20, pile: 50, pileSec: 20 },
             barGap: 800, rowsPerTable: 40,
         },
         wing: {
@@ -185,13 +187,13 @@ export const SETTINGS_UI = {
                     ['radio', 'planMode', '상,하면(내,외측) 분리표현', 'split'], ['radio', 'planMode', '상,하면(내,외측) 전체표현', 'all'],
                 ],
             },
-            { group: '수평/전단 철근', items: [['check', 'show.horz', '수평철근 배근도'], ['check', 'show.shear', '전단철근 배근도']] },
+            { group: '수평/전단 철근', items: [['check', 'show.horz', '수평철근 배근도'], ['check', 'show.shear', '전단철근 배근도'], ['check', 'show.pile', '말뚝 배치도 · 현장타설말뚝 배근도']] },
             { group: '철근재료표', items: [['check', 'show.shapes', '철근상세'], ['check', 'show.table', '철근재료표'], ['check', 'show.summary', '재료표 총계']] },
             { group: '출력옵션-페이지', items: [['radio', 'page', 'BLOCK별 출력', 'block'], ['radio', 'page', '동일 BLOCK 통합 출력', 'merge'], ['check', 'acuLayout', 'ACulvert 구성 (BMD·SFD·난간벽·노트는 첫 BLOCK 만, 수평·전단 시트 생략, 표준단면도는 (1), 뷰 제목·BLOCK1 표기)']] },
             { group: '출력옵션', items: [['check', 'unitM', '재료표 길이 m 단위 출력'], ['check', 'colLayout', '구조도 (1) 열 배치 (일반도·BMD·SFD / 주철근 조립도 세로 / 상세)']] },
         ],
         grids: [
-            { head: ['설정항목', '스케일'], scale: true, rows: [['scales.base', '기본스케일'], ['scales.main', '주철근 조립도'], ['scales.std', '표준 단면도'], ['scales.genSection', '일반단면도'], ['scales.plan', '평면 배근도'], ['scales.horz', '수평철근 배근도'], ['scales.shear', '전단철근 배근도'], ['scales.bmd', 'BMD'], ['scales.sfd', 'SFD'], ['scales.rail', '난간벽상세'], ['scales.cut', '차수벽상세'], ['scales.bracket', '브래킷상세'], ['scales.anti', '부상방지저판상세'], ['scales.median', '중분대 상세'], ['scales.column', '기둥/거더 단면']] },
+            { head: ['설정항목', '스케일'], scale: true, rows: [['scales.base', '기본스케일'], ['scales.main', '주철근 조립도'], ['scales.std', '표준 단면도'], ['scales.genSection', '일반단면도'], ['scales.plan', '평면 배근도'], ['scales.horz', '수평철근 배근도'], ['scales.shear', '전단철근 배근도'], ['scales.bmd', 'BMD'], ['scales.sfd', 'SFD'], ['scales.rail', '난간벽상세'], ['scales.cut', '차수벽상세'], ['scales.bracket', '브래킷상세'], ['scales.anti', '부상방지저판상세'], ['scales.median', '중분대 상세'], ['scales.column', '기둥/거더 단면'], ['scales.pile', '말뚝 측면도'], ['scales.pileSec', '말뚝 단면']] },
             { head: ['설정항목', '설정값'], rows: [['barGap', '철근제원간격', 'number'], ['rowsPerTable', '테이블당 데이타수', 'number']] },
         ],
     },
@@ -1159,6 +1161,118 @@ function columnRebarViews(p, c, bi, Ss) {
         }
     }
     return out;
+}
+
+// ── 현장타설말뚝 배근도 (매뉴얼 2.9, P3-11) ─────────────────────────────
+
+const cipMark = (rows, re) => { const r = (rows || []).find(x => re.test(x.desc || '')); return r ? r.mark : ''; };
+
+/** 말뚝 측면도: 머리(기초 하면)가 위, 주철근 구간·띠철근 구간 치수, 기초 안 정착 uL */
+function cipElevationView(c, bi, s, rows) {
+    const b = cipBlockData(c, bi);
+    if (!b) return null;
+    const { D } = cipPileOf(c, bi);
+    const L = (pileList(c, bi)[0] || {}).len || cipPileOf(c, bi).L;
+    const m = b.main, hz = b.hoop || {};
+    const d = vd(s);
+    const th = d.textHeight;
+    const cy = { color: COLOR.CYAN, layer: 'CONC' }, bar = { color: BAR_COLOR, layer: 'REBAR' };
+    const R = D / 2, dc = n0(m.dc1), vb = R - dc, uL = n0(m.uL), end = L - dc;
+    const g = sectionGeom(c, bi);
+    const tF = Math.max(uL + 100, n0(g.LT) || 600);
+    // 기초 (하부슬래브 일부) · 말뚝 몸체 (y = −깊이)
+    d.pline([[-R - 600, 0], [-R, 0], [-R, -L], [R, -L], [R, 0], [R + 600, 0]], cy);
+    d.pline([[-R - 600, 0], [-R - 600, tF], [R + 600, tF], [R + 600, 0]], cy);
+    // 주철근 (양쪽 외곽 가닥) + 구간 이음 표시
+    for (const v of [-vb, vb]) d.line(v, uL, v, -end, bar);
+    if ((b.layers | 0) === 2) { const v2 = R - n0(m.dc2 || dc + 100); for (const v of [-v2, v2]) d.line(v, 0, v, -(L - n0(m.dc2 || dc)), { ...bar, dash: 'hidden' }); }
+    // 띠철근
+    for (const u of cipLevels(end, [hz.L1, hz.L2], hz.ctc)) d.line(-vb, -u, vb, -u, bar);
+    // 치수: 오른쪽 = 주철근 구간, 왼쪽 = 띠철근 구간
+    const xr = R + th * 3, xl = -R - th * 3;
+    d.dimV(0, uL, R, xr, `uL ${fmtLen(uL)}`, { h: th * 0.7 });
+    let u0 = 0;
+    const zs = Math.max(1, b.zones | 0);
+    for (let k = 0; k < zs; k++) {
+        const u1 = k === zs - 1 ? end : Math.min(end, u0 + n0(m.L[k]));
+        if (u1 - u0 > 1) {
+            d.dimV(-u1, -u0, R, xr, `L${k + 1} ${fmtLen(u1 - u0)}`, { h: th * 0.7 });
+            const mk = cipMark(rows, new RegExp(`주철근 ${k + 1}구간`));
+            const ym = -(u0 + u1) / 2;
+            d.line(vb, ym, R + th * 6, ym, { color: COLOR.RED, layer: 'MARK' });
+            if (mk) d.bubble(R + th * 6.8, ym, mk, { r: th * 0.8, color: COLOR.RED, textColor: COLOR.GREEN });
+            d.text(R + th * 8, ym, `${(k === 0 ? m.dia1 : m.dia[k]) || m.dia1} - ${n0(m.ea1)}EA`, { color: COLOR.GREEN, h: th * 0.7, align: 'left', valign: 'middle', layer: 'MARK' });
+        }
+        u0 = u1;
+    }
+    d.dimV(-L, 0, R, xr + th * 9, `L = ${fmtLen(L)}`, { h: th * 0.8 });
+    const z1 = Math.min(end, n0(hz.L1)), z2 = Math.min(end, z1 + n0(hz.L2));
+    const hm = cipMark(rows, /띠철근/);
+    [[0, z1, 0], [z1, z2, 1], [z2, end, 2]].forEach(([a, e, k]) => { if (e - a > 1) d.dimV(-e, -a, -R, xl, `${hm ? hm + ' ' : ''}${hz.dia} C.T.C ${n0((hz.ctc || [])[k])}`, { h: th * 0.7 }); });
+    d.dimH(-R, R, -L, -L - th * 2.4, `Φ${fmtLen(D)}`, { h: th * 0.8 });
+    // 단면 표시
+    const ya = -Math.min(L * 0.5, z1 + 500);
+    for (const sg of [-1, 1]) { d.line(sg * (R + th * 0.5), ya, sg * (R + th * 2), ya, { color: COLOR.RED, layer: 'MARK', width: 2 }); d.text(sg * (R + th * 1.5), ya + th * 0.3, 'A', { color: COLOR.RED, h: th, layer: 'MARK', valign: 'bottom' }); }
+    return view(d, s, '말뚝 측면도');
+}
+
+/** 말뚝 단면 A-A: 주철근 원형 배치, 띠철근, 크로스 타이 */
+function cipSectionView(c, bi, s, rows) {
+    const b = cipBlockData(c, bi);
+    if (!b) return null;
+    const { D } = cipPileOf(c, bi);
+    const m = b.main, t = b.tie || {}, hz = b.hoop || {};
+    const d = vd(s);
+    const th = d.textHeight;
+    const bar = { color: BAR_COLOR, layer: 'REBAR' };
+    const R = D / 2, dc = n0(m.dc1), vb = R - dc;
+    d.circle(0, 0, R, { color: COLOR.CYAN, layer: 'CONC' });
+    d.circle(0, 0, vb + barD(m.dia1) / 2 + barD(hz.dia) / 2, bar);
+    const ring = (r, n, dia, a0) => { for (let k = 0; k < n; k++) { const a = 2 * Math.PI * k / n + a0; d.circle(r * Math.cos(a), r * Math.sin(a), Math.max(barD(dia) / 2, th * 0.12), { ...bar, fill: BAR_COLOR }); } };
+    ring(vb, Math.max(1, n0(m.ea1)), m.dia1, Math.PI / 2);
+    if ((b.layers | 0) === 2) ring(R - n0(m.dc2 || dc + 100), Math.max(1, n0(m.ea2)), m.dia2, Math.PI / 2);
+    const T = cipTies(b, D);
+    for (const x of T.xs) { const hh = Math.sqrt(T.r * T.r - x * x); d.line(x, -hh, x, hh, bar); }
+    for (const y of T.ys) { const ww = Math.sqrt(T.r * T.r - y * y); d.line(-ww, y, ww, y, bar); }
+    const lead = (ang, r, mk, txt, k) => {
+        const a = ang * Math.PI / 180, pt = [r * Math.cos(a), r * Math.sin(a)];
+        const q = [(R + th * 3) * Math.sign(Math.cos(a) || 1), R * 0.9 - th * 2.6 * k];
+        d.line(pt[0], pt[1], q[0], q[1], { color: COLOR.RED, layer: 'MARK' });
+        if (mk) d.bubble(q[0] + Math.sign(q[0]) * th * 0.8, q[1], mk, { r: th * 0.8, color: COLOR.RED, textColor: COLOR.GREEN });
+        d.text(q[0] + Math.sign(q[0]) * th * 2, q[1], txt, { color: COLOR.GREEN, h: th * 0.7, align: q[0] > 0 ? 'left' : 'right', valign: 'middle', layer: 'MARK' });
+    };
+    lead(40, vb, cipMark(rows, /주철근 1구간/), `${m.dia1} - ${n0(m.ea1)}EA`, 0);
+    lead(15, vb + barD(m.dia1), cipMark(rows, /띠철근/), `${hz.dia || ''} 띠철근`, 1);
+    if (T.xs.length || T.ys.length) lead(0, T.xs.length ? Math.abs(T.xs[0]) : 0, cipMark(rows, /크로스 타이/), `${t.dia || ''} 크로스 타이`, 2);
+    d.dimH(-R, R, -R, -R - th * 2.6, `Φ${fmtLen(D)}`);
+    d.dimH(-R, -vb, -R, -R - th * 1.2, String(Math.round(dc)), { h: th * 0.6 });
+    return view(d, s, '단면 A-A');
+}
+
+/** 말뚝 배치도 (기초 평면: x = 블록 길이방향, y = 단면방향) */
+function pilePlanView(c, bi, s) {
+    const pb = pileBlock(c, bi);
+    const list = pileList(c, bi);
+    if (!pb || !list.length) return null;
+    const f = footing(c, bi);
+    const D = n0(pb.spec.D) || 500;
+    const d = vd(s);
+    const th = d.textHeight;
+    d.rect(0, 0, f.L, f.W, { color: COLOR.CYAN, layer: 'CONC' });
+    for (const q of list) {
+        d.circle(q.x, q.y, D / 2, { color: BAR_COLOR, layer: 'REBAR' });
+        d.line(q.x - D * 0.7, q.y, q.x + D * 0.7, q.y, { color: COLOR.RED, dash: 'center', layer: 'CENTER' });
+        d.line(q.x, q.y - D * 0.7, q.x, q.y + D * 0.7, { color: COLOR.RED, dash: 'center', layer: 'CENTER' });
+    }
+    const xs = [...new Set(list.map(q => Math.round(q.x)))].sort((a, b2) => a - b2);
+    const ys = [...new Set(list.map(q => Math.round(q.y)))].sort((a, b2) => a - b2);
+    const chain = (vals, total, fn) => { const pts = [0, ...vals, total]; for (let k = 0; k < pts.length - 1; k++) if (pts[k + 1] - pts[k] > 0.5) fn(pts[k], pts[k + 1]); };
+    chain(xs, f.L, (a, e) => d.dimH(a, e, 0, -th * 2.4, undefined, { h: th * 0.7 }));
+    chain(ys, f.W, (a, e) => d.dimV(a, e, 0, -th * 2.4, undefined, { h: th * 0.7 }));
+    d.dimH(0, f.L, 0, -th * 4.6);
+    d.dimV(0, f.W, 0, -th * 4.6);
+    d.text(f.L / 2, f.W + th * 1.2, `${pb.kind} Φ${fmtLen(D)} × ${list.length}본 (L = ${fmtLen(list[0].len)})`, { color: COLOR.GREEN, h: th, layer: 'TEXT' });
+    return view(d, s, '말뚝 배치도');
 }
 
 // ── 철근상세 / 재료표 ───────────────────────────────────────────────
@@ -2205,6 +2319,21 @@ export function listSheets(p, opts = {}) {
             if (Ss.show.shapes || Ss.show.table) {
                 const rows = rowsOf(bi).filter(r => BODY_CATS.includes(r.cat) && !(Ss.acuLayout && isDowelRow(r)));
                 for (const pg of planDetailPages(rows, G, { ...Ss.show, unitM: Ss.unitM, grade: `SD${fyOfCat(p, '')}` })) str.push(mkItem('구조도', T(), (m) => detailPlannedPage(p, c, S, m, pg)));
+            }
+            // 말뚝 배치도 · 현장타설말뚝 배근도 (말뚝기초 블록)
+            if (Ss.show.pile !== false && safe('말뚝', () => pileList(c, bi).length)) {
+                const prow = rowsOf(bi).filter(r => r.cat === '현장타설말뚝');
+                const cip = safe('현장타설말뚝', () => cipBlockData(c, bi));
+                const sP = Ss.scales.pile || 50, sPs = Ss.scales.pileSec || 20;
+                const ptitle = cip ? '현장타설말뚝 배근도' : '말뚝 배치도';
+                const chunks = cip ? detailChunks(prow, Ss.rowsPerTable) : [];
+                str.push(mkItem('구조도', `${lbl}${ptitle}`, (m) => composeSheet(p, c, S, m, [
+                    safe('말뚝 배치도', () => pilePlanView(c, bi, Ss.scales.genSection || 100)),
+                    cip ? safe('말뚝 측면도', () => cipElevationView(c, bi, sP, prow)) : null,
+                    cip ? safe('말뚝 단면', () => cipSectionView(c, bi, sPs, prow)) : null,
+                    cip && Ss.show.shapes ? safe('철근상세', () => shapesBlock(chunks[0] ? chunks[0].rows : [], 2)) : null,
+                    cip && Ss.show.table ? safe('재료표', () => tableBlock(chunks[0] ? chunks[0].rows : [], G, { title: '철 근 재 료 표', summary: prow, unitM: Ss.unitM, grade: `SD${n0(cip.main.fy) || fyOfCat(p, '')}` })) : null,
+                ])));
             }
             // 기둥부 구조도
             const cws = safe('기둥', () => columnWalls(c, bi)) || [];
