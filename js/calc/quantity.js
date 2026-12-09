@@ -72,7 +72,7 @@ export const OUTPUT_ITEMS = [
     ['nonwoven', '부직포', true], ['spacer', '스페이서', true], ['sealant', '실런트', true], ['waterproof', '아스팔트 방수', true],
     ['form', '거푸집', true], ['dowel', 'DOWEL BAR', true], ['styro', '스티로폼', true], ['mortar', '보호몰탈', false],
     ['shore', '본체 동바리', true], ['cjoint', '시공이음 면정리', true], ['swell', '수팽창성 지수제', true], ['pvc', 'PVC Pipe', true],
-    ['drainBoard', 'Drain Board', true],
+    ['drainBoard', 'Drain Board', true], ['plateLoad', '평판재하시험', true], ['hardener', '표면강화제', false], ['asmGeneral', '철근가공조립 (일반수량)', true],
 ];
 
 /** 콘크리트 부위 [키, 이름] (굵은골재최대치수 / 슬럼프) */
@@ -162,7 +162,7 @@ export const circled = (k) => (k >= 1 && k <= 50 ? [...CIRCLED][k - 1] : `(${k})
 /** 공종 순서 (집계표 정렬) */
 export const GROUP_ORDER = [
     '콘크리트', '콘크리트 타설', '거푸집', '동바리', '비계', '스페이서', '다웰바', '시공이음 면정리', '수팽창성 지수제', '지수판', '실런트',
-    '스티로폼', '시트방수', '아스팔트 방수', '보호몰탈', 'PVC Pipe', '부직포', 'Drain Board', '철근', '철근가공,조립',
+    '스티로폼', '시트방수', '아스팔트 방수', '표면강화제', '평판재하시험', '보호몰탈', 'PVC Pipe', '부직포', 'Drain Board', '철근', '철근가공,조립',
     '터파기', '되메우기', '유용토', '잔토처리', '가시설', '기초잡석', '잡석채움',
 ];
 const gIdx = (g) => { const i = GROUP_ORDER.indexOf(g); return i < 0 ? 999 : i; };
@@ -575,6 +575,15 @@ function bodyGeneral(ctx, bi) {
             S.add({ group: '시공이음 면정리', unit: 'm²' }, `(${nm})`, `{${m(w.t)} x ${spanL(fr, w.x0, w.x1)}} x ${n}`);
         });
     }
+    // 표면강화제 (시공이음면, ACulvert t x L x 이음수)
+    if (it.hardener && nAll > 0) {
+        wallsLow.forEach((w, i) => {
+            const n = cj ? n0(cj[i] && cj[i].n) : 2;
+            if (!(n > 0) || (w.kind === 'mid' && colIdx.has(w.index))) return;
+            const nm = w.kind === 'outer' ? (w.side === 'L' ? '좌측' : '우측') : `중간벽${w.index + 1}`;
+            S.add({ group: '표면강화제', unit: 'm²' }, `(${nm})`, `{${m(w.t)} x ${spanL(fr, w.x0, w.x1)}} x ${n}`);
+        });
+    }
     if (it.swell && nOut > 0) S.add({ group: '수팽창성 지수제', unit: 'm' }, '(외측벽체 시공이음)', `${nOut} x ${L}`);
     if (hasJoint) {
         if (it.waterstop) {
@@ -612,6 +621,11 @@ function bodyGeneral(ctx, bi) {
         S.add({ group: '아스팔트 방수', spec: '2회', unit: 'm²' }, '(상면 + 외측면)', ex);
     }
     if (it.mortar && g.kind !== 'U') S.add({ group: '보호몰탈', spec: 't=50mm', unit: 'm²' }, '(상면)', `${m(g.W)} x ${L}`);
+    if (it.plateLoad) {
+        let pile = false;
+        try { pile = foundRowOfBlock(c, bi).type === '말뚝기초'; } catch { pile = false; }
+        if (!pile) S.add({ group: '평판재하시험', unit: '회' }, '(직접기초 블럭)', '1');
+    }
     S.Lv = Lv;
     return S;
 }
@@ -1184,8 +1198,20 @@ export function quantities(p, opts = {}) {
     const sheets = [];
     const cname = c.name || `암거${ci + 1}`;
 
+    // 철근 제원 집계 (공통 탭 + 일반수량의 철근가공조립)
+    let sum = { blocks: [], byDia: {}, byCat: {}, total: { net: 0, gross: 0 } };
+    try { sum = scheduleSummary(p, c); } catch (e) { console.warn('[quantity] 철근', e); }
+    // 철근가공조립 (일반수량, ACulvert '철근 복잡 tonf'): 순중량, 조건에 맞는 철근 행만
+    const asm = (S, spec, pick) => {
+        if (!o.items.asmGeneral) return S;
+        let kg = 0;
+        for (const b of sum.blocks) for (const r of b.rows) if (normDia(r.dia) && pick(r, b)) kg += n0(r.weight);
+        if (kg > 0) S.add({ group: '철근가공,조립', spec, unit: 'TON' }, '(철근 순중량)', `${f3(kg)} / 1000`);
+        return S;
+    };
+
     // ── 일반 ──
-    const bodySets = bl.map(b => bodyGeneral(ctx, b.index).finish());
+    const bodySets = bl.map(b => asm(bodyGeneral(ctx, b.index), o.general.assembly.body, (r, rb) => rb.bi === b.index && BODY_CATS.includes(r.cat)).finish());
     sheets.push(...bodySets);
     const gBody = summarySheet('g-body', `${cname} 일반수량 집계표`, '일반', bodySets.map((s, i) => ({ sheet: s, name: `Block${i + 1}` })), { type: 'body', bi: 0 });
     sheets.push(gBody);
@@ -1195,7 +1221,7 @@ export function quantities(p, opts = {}) {
     for (const type of ['일체식', '옹벽식']) {
         const ws = wings.filter(w => w.type === type);
         if (!ws.length) continue;
-        const sets = ws.map(w => wingGeneral(ctx, w).finish());
+        const sets = ws.map(w => asm(wingGeneral(ctx, w), o.general.assembly.wing, (r) => r.cat === '날개벽' && rowPart(r) === w.key).finish());
         sheets.push(...sets);
         const id = type === '일체식' ? 'g-wi' : 'g-ww';
         const sm = summarySheet(id, `${type} 날개벽 집계표`, '일반', sets.map((s, i) => ({ sheet: s, name: `${WING_NAMES[ws[i].key]}` })), sets[0].fig);
@@ -1206,7 +1232,7 @@ export function quantities(p, opts = {}) {
     }
     if (hasApproach(c)) {
         const list = getApproach(c).list;
-        const sets = list.map((a, i) => approachGeneral(ctx, a, i).finish());
+        const sets = list.map((a, i) => asm(approachGeneral(ctx, a, i), o.general.assembly.approach, (r) => r.cat === '접속슬래브' && rowPart(r) === `A${i}`).finish());
         sheets.push(...sets);
         const sm = summarySheet('g-ap', '접속슬래브 집계표', '일반', sets.map((s, i) => ({ sheet: s, name: `접속슬래브${i + 1}` })), sets[0] && sets[0].fig);
         sheets.push(sm);
@@ -1217,8 +1243,6 @@ export function quantities(p, opts = {}) {
     sheets.push(gTot);
 
     // ── 공통 (철근) ──
-    let sum = { blocks: [], byDia: {}, byCat: {}, total: { net: 0, gross: 0 } };
-    try { sum = scheduleSummary(p, c); } catch (e) { console.warn('[quantity] 철근', e); }
     // 철근은 철근 제원(블록별 행, 날개벽·접속슬래브 포함)을 그대로 집계한다
     const rSets = rebarSheets(ctx, sum);
     sheets.push(...rSets);

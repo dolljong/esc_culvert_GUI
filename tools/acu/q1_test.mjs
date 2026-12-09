@@ -1,4 +1,4 @@
-// Q-1 여러 암거 총괄 집계표 (quantitiesAll), Q-2 신구접합: 수로암거 4개소 .acu 를 한 프로젝트로 모아 열·합계·강종표·Excel 확인
+// Q-1 여러 암거 총괄 집계표 (quantitiesAll), Q-2 신구접합, Q-3 누락 공종: 수로암거 4개소 .acu 를 한 프로젝트로 모아 열·합계·강종표·Excel 확인
 // node tools/acu/q1_test.mjs   (aculvert/ 샘플이 없으면 예제 2개 암거로)
 globalThis.localStorage = globalThis.localStorage || { getItem: () => null, setItem() {}, removeItem() {} };
 import fs from 'fs';
@@ -72,6 +72,22 @@ chk((xml.match(/<Worksheet /g) || []).length === 3 && !/undefined|NaN/.test(xml)
     const se = row('실런트'), se0 = all.sheet('m-general').items.find(it => it.group === '실런트');
     chk(se && nOld.every((k, i) => (k ? se.vals[i] > (se0.vals[i] || 0) : Math.abs((se.vals[i] || 0) - (se0.vals[i] || 0)) < 1e-9)), '실런트: 신구접합 내면 추가');
     chk(!all.sheet('m-general').items.some(it => it.group === '시트방수'), '신구접합 0 이면 시트방수 없음');
+}
+// Q-3 누락 공종: 평판재하시험(직접기초 블록 수), 철근가공조립(일반, 순중량), 표면강화제(옵션, = 시공이음 면정리)
+{
+    const gi = (grp) => all.sheet('m-general').items.find(it => it.group === grp);
+    const pl = gi('평판재하시험');
+    const nbk = P.culverts.map(c => M.blocks(c).length);
+    chk(pl && pl.vals.every((v, k) => v === nbk[k]), `평판재하시험 ${pl ? pl.vals.join(' / ') : '없음'} = 블록 수 ${nbk.join(' / ')}${P.culverts.length === 4 ? ' (ACulvert 1 / 2 / 3 / 5)' : ''}`);
+    const as = gi('철근가공,조립');
+    chk(as && as.vals.every((v, k) => Math.abs(v - singles[k].totals.rebarNet) < 1e-5), '일반 집계 철근가공조립 = 철근 순중량');
+    chk(!gi('표면강화제'), '표면강화제 기본 출력 안 함');
+    const p3 = JSON.parse(JSON.stringify(P));
+    p3.output = { ...(p3.output || {}), quantity: { byCulvert: Object.fromEntries(P.culverts.map((_, i) => [i, { items: { hardener: true } }])) } };
+    store.replace(M.normalizeProject(p3));
+    const a3 = Q.quantitiesAll(store.project).sheet('m-general').items;
+    const hd = a3.find(it => it.group === '표면강화제'), cj = a3.find(it => it.group === '시공이음 면정리');
+    chk(hd && cj && hd.vals.every((v, k) => Math.abs(v - cj.vals[k]) < 1e-9), `표면강화제 (선택) ${hd ? hd.total.toFixed(3) : '-'} = 시공이음 면정리`);
 }
 console.log(`${n}건 중 실패 ${fail}`);
 process.exit(fail ? 1 : 0);
