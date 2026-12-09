@@ -15,6 +15,7 @@
 
 import { analyze } from './frame2d.js';
 import { getDesign } from './design.js';
+import { getChecks } from './loadHelpers.js';
 import { getPlateResult, plateSectionForces, envelopeLoads } from './plateMct.js';
 
 /** 단부(우각부) 휨 검토 위치: 부재 연단 | 절점 (골조 교점 — ACulvert) */
@@ -117,6 +118,34 @@ function governingV(r, id, s, model) {
 
 export function getSecCheck(c) {
     return { wallShear: '슬래브연단에서 d위치', slabShear: '벽체 연단에서 d위치', momentAt: '부재 연단', custom: {}, ...(c.secCheck || {}) };
+}
+
+/**
+ * 전체 암거 일괄 해석 (P4-7): 암거·검토단면마다 2D 해석을 돌려 최대 단면력을 모은다.
+ * 반환: [{ ci, culvert, k, name, ok, error, M (|M| 최대 kN·m), Mat, V (|V| 최대 kN), Vat, combos }]
+ */
+export function analyzeAll(p) {
+    const out = [];
+    (p.culverts || []).forEach((c, ci) => {
+        let n = 1;
+        try { n = Math.max(1, (getChecks(p, c).rows || []).length); } catch { n = 1; }
+        for (let k = 0; k < n; k++) {
+            const row = { ci, culvert: c.name || `암거${ci + 1}`, k, name: '', ok: false, error: '', M: 0, Mat: '', V: 0, Vat: '', combos: 0 };
+            try {
+                const df = designForces(p, c, k);
+                row.name = (df.r.cond && df.r.cond.name) || String(k + 1);
+                row.combos = df.r.combos.length;
+                for (const g of df.groups) for (const col of g.cols) {
+                    const m = Math.max(Math.abs(col.M.A), Math.abs(col.M.B));
+                    if (m > row.M) { row.M = m; row.Mat = `${g.label} ${col.label || ''}`.trim(); }
+                    if (Math.abs(col.V) > row.V) { row.V = Math.abs(col.V); row.Vat = `${g.label} ${col.label || ''}`.trim(); }
+                }
+                row.ok = true;
+            } catch (e) { row.error = e.message; }
+            out.push(row);
+        }
+    });
+    return out;
 }
 
 /** 단면검토에 쓸 3D Plate 결과 { mode, res, mesh, name } | null */

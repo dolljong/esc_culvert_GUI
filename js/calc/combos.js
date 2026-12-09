@@ -35,6 +35,7 @@ import { getDesign, seisKinds, isLsd } from './design.js';
 import { caseCatalog } from './loads.js';
 import { sectionKind } from '../core/model.js';
 import { getChecks } from './loadHelpers.js';
+import { buildXlsx, uniqueSheetName } from '../core/xlsxWriter.js';
 
 export const BASE_ITEMS = [
     { code: 'D', name: '고정하중' },
@@ -295,6 +296,29 @@ export function combos(p, c, checkIndex = 0) {
 }
 
 /** 조합 상세표 (하중조합 상세 화면/계산서): { keys, rows: [{name, lc, kind, vals:[]}] } */
+/** 하중조합 상세 → .xlsx (조합 종류마다 한 시트: LC | 조합 | 하중별 계수) — P4-7 */
+export function comboXlsx(p, c, checkIndex = 0) {
+    const sheets = [];
+    const used = new Set();
+    for (const k of ['factored', 'factoredEcc', 'service', 'serviceV', 'eqCollapse', 'eqFunction']) {
+        const t = comboTable(p, c, k, checkIndex);
+        if (!t.rows.length) continue;
+        const meta = kindMeta(p, k);
+        const title = (meta && (meta.title || meta.name)) || k;
+        sheets.push({
+            name: uniqueSheetName(title, used), landscape: true,
+            cols: [8, 22, ...t.keys.map(() => 9)],
+            rows: [
+                { height: 22, cells: [{ v: `하중조합 상세 — ${title}`, s: 'h1', across: Math.min(8, 1 + t.keys.length) }] }, [],
+                ['LC', '조합', ...t.keys].map(v => ({ v, s: 'th' })),
+                ...t.rows.map(rw => [{ v: rw.lc || ' ', s: 'td' }, { v: rw.name || ' ', s: 'td' }, ...rw.vals.map(v => (v == null ? { s: 'td' } : { v: +v, s: 'num' }))]),
+            ],
+        });
+    }
+    if (!sheets.length) sheets.push({ name: '하중조합', rows: [['하중조합이 없습니다.']] });
+    return buildXlsx({ title: `${c.name || '암거'} 하중조합`, sheets });
+}
+
 export function comboTable(p, c, kind, checkIndex = 0) {
     const list = combos(p, c, checkIndex).filter(x => !kind || x.kind === kind);
     const keys = [];

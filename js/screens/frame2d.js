@@ -11,7 +11,9 @@ import { COLOR } from '../cad/drawing.js';
 import { analyze } from '../calc/frame2d.js';
 import { toSolverLoad } from '../calc/frameModel.js';
 import { getChecks, sectionName } from '../calc/loadHelpers.js';
-import { comboTable, kindMeta } from '../calc/combos.js';
+import { comboTable, kindMeta, comboXlsx } from '../calc/combos.js';
+import { analyzeAll } from '../calc/designForces.js';
+import { rasterDrawing } from './reportOut.js';
 import { newFrameDrawing, drawModel, drawOutline, drawDiagram, drawDisplacement, drawReactions, drawLoadCase, fmt } from '../draw/frameDraw.js';
 import { downloadText } from '../cad/dxfWriter.js';
 
@@ -126,6 +128,8 @@ export default {
         el.appendChild(button('SAP 2000 Output 읽기', () => alertBox('내장 해석기 결과를 사용합니다. (외부 SAP2000 출력 읽기는 지원하지 않습니다)')));
         el.appendChild(button('계산 결과 보기', () => showResults(ctx)));
         el.appendChild(button('하중조합상세', () => showCombos(ctx)));
+        el.appendChild(button('이미지 저장', () => saveImage(ctx, this), { title: '지금 보이는 해석 그림을 PNG 로 저장' }));
+        el.appendChild(button('전체 암거 일괄 해석', () => runAll(ctx), { title: '모든 암거·검토단면을 해석하고 최대 단면력을 표로 보여줍니다' }));
     },
 
     defaults(ctx) {
@@ -239,7 +243,7 @@ function showCombos(ctx) {
     show();
     modal({
         title: '하중조합 상세', width: 980, height: 560, body: wrap, buttons: [
-            { text: 'Excel 출력 (E)', onClick: () => { exportComboCsv(ctx, o.check); return false; } },
+            { text: 'Excel 출력 (E)', onClick: () => { exportComboXlsx(ctx, o.check); return false; } },
             { text: '닫기 (C)' },
         ],
     });
@@ -256,6 +260,38 @@ function exportComboCsv(ctx, check) {
         lines.push('');
     }
     downloadText('﻿' + lines.join('\r\n'), '하중조합상세.csv', 'text/csv;charset=utf-8');
+}
+
+/** 하중조합 상세 .xlsx (조합 종류별 시트) */
+function exportComboXlsx(ctx, check) {
+    try {
+        downloadText(comboXlsx(ctx.p, ctx.c, check), `${(ctx.c.name || '암거').replace(/[\\/:*?"<>|]+/g, '_')}_하중조합.xlsx`, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    } catch (e) { console.error(e); exportComboCsv(ctx, check); }
+}
+
+/** 지금 화면의 해석 그림을 PNG 로 저장 */
+async function saveImage(ctx, screen) {
+    const d = screen.draw(ctx);
+    if (!d) return;
+    const r = await rasterDrawing(d, 2400);
+    if (!r) { alertBox('그림을 이미지로 바꾸지 못했습니다.'); return; }
+    const o = opt(ctx);
+    downloadText(r.png, `${(ctx.c.name || '암거').replace(/[\\/:*?"<>|]+/g, '_')}_2DFrame_${String(o.sel || '').replace(/[\\/:*?"<>|]+/g, '_')}_${o.result || 'M'}.png`, 'image/png');
+}
+
+/** 전체 암거 일괄 해석: 암거·검토단면별 최대 단면력 표 */
+function runAll(ctx) {
+    ctx.setHint('전체 암거 해석중...');
+    setTimeout(() => {
+        const rows = analyzeAll(ctx.p);
+        const f = (v) => (isFinite(v) ? v.toFixed(2) : '-');
+        let html = '<h2>전체 암거 일괄 해석 (2D Frame)</h2><table><tr><th>암거</th><th>검토단면</th><th>결과</th><th>조합 수</th><th>|M| 최대 (kN·m)</th><th>위치</th><th>|V| 최대 (kN)</th><th>위치</th></tr>';
+        for (const r of rows) html += `<tr><td>${r.culvert}</td><td>${r.name || r.k + 1}</td><td>${r.ok ? '완료' : `<span style="color:#c00">오류: ${r.error}</span>`}</td><td class="num">${r.combos || '-'}</td><td class="num">${r.ok ? f(r.M) : '-'}</td><td>${r.Mat}</td><td class="num">${r.ok ? f(r.V) : '-'}</td><td>${r.Vat}</td></tr>`;
+        html += '</table>';
+        const bad = rows.filter(r => !r.ok).length;
+        ctx.setHint(`전체 암거 해석 완료: ${rows.length}건${bad ? `, 오류 ${bad}건` : ''}`, bad > 0);
+        modal({ title: '전체 암거 일괄 해석', width: 900, height: 520, body: h('div', { class: 'report', html }) });
+    }, 20);
 }
 
 /** SAP2000 v7 .s2k 텍스트 (검증용) */

@@ -55,5 +55,14 @@ const col0 = ce.d.groups[0].cols[0];
 chk(col0.plate === 'Center' && col0.frame && isFinite(col0.frame.M.A), '열에 plate 방식·2D 값(frame) 보존');
 PM.setPlateResult(0, model.checkIndex, null);
 chk(DF.plateApplied(p, c, 0) === null && !DF.designForces(p, c, 0).groups[0].cols[0].plate, '결과가 없으면 2D 값');
+// P4-7: 전체 암거 일괄 해석, 하중조합 xlsx
+{
+    const CB = await import(R('calc/combos.js'));
+    const rows = DF.analyzeAll(p);
+    chk(rows.length >= p.culverts.length && rows.every(x => x.ok && x.M > 0 && x.V > 0 && x.Mat), `일괄 해석 ${rows.length}건 (${rows.map(x => `${x.culvert} ${x.name} M ${x.M.toFixed(1)}`).join(', ').slice(0, 80)})`);
+    const b = CB.comboXlsx(p, c, 0);
+    const txt = Buffer.from(b).toString('latin1');
+    chk(b[0] === 0x50 && b[1] === 0x4b && (txt.match(/<sheet name=/g) || []).length >= 2, `하중조합 xlsx 시트 ${(txt.match(/<sheet name=/g) || []).length}개`);
+}
 console.log(`${n}건 중 실패 ${fail}`);
 process.exit(fail ? 1 : 0);
