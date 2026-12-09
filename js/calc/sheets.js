@@ -102,6 +102,7 @@ export function defaultCulvertDrawing() {
         approach: {
             show: { plan: true, secA: true, secB: true, bracket: true, dowel: true, shapes: true, table: true },
             scales: { base: 50, bracket: 30, dowel: 30 }, barGap: 800, rowsPerTable: 40,
+            acuForm: false,     // ACulvert 형식: 뷰 제목 '측 면 도 / 단 면 도 / 브래킷 상세도', 브래킷·다웰바 재료표 따로
         },
     };
 }
@@ -208,7 +209,7 @@ export const SETTINGS_UI = {
     },
     approach: {
         title: '접속슬래브', perCulvert: true,
-        tree: [{ group: '도면 출력', items: [['check', 'show.plan', '평면도'], ['check', 'show.secA', '단면A-A'], ['check', 'show.secB', '단면B-B'], ['check', 'show.bracket', '브래킷 상세'], ['check', 'show.dowel', '다우웰바 상세'], ['check', 'show.shapes', '철근상세'], ['check', 'show.table', '철근재료표']] }],
+        tree: [{ group: '도면 출력', items: [['check', 'show.plan', '평면도'], ['check', 'show.secA', '단면A-A'], ['check', 'show.secB', '단면B-B'], ['check', 'show.bracket', '브래킷 상세'], ['check', 'show.dowel', '다우웰바 상세'], ['check', 'show.shapes', '철근상세'], ['check', 'show.table', '철근재료표']] }, { group: '출력 형식', items: [['check', 'acuForm', 'ACulvert 형식 (뷰 제목, 브래킷·다웰바 재료표 따로)']] }],
         grids: [{ head: ['설정항목', '설정값'], rows: [['scales.base', '기본 스케일', 'scale'], ['scales.bracket', '브라켓 상세', 'scale'], ['scales.dowel', '다우웰바 상세', 'scale'], ['barGap', '철근제원 간격', 'number'], ['rowsPerTable', '테이블당 데이타수', 'number']] }],
     },
 };
@@ -1529,7 +1530,7 @@ function approachPlanRebarView(p, c, i, s) {
     return view(d, s, '평 면 도');
 }
 
-function approachSecRebarView(p, c, i, s) {
+function approachSecRebarView(p, c, i, s, title = '단면 B-B') {
     const D = approachDims(p, c, i);
     const r = getApproachRebar(c, i);
     const g = sectionGeom(c, 0);
@@ -1551,7 +1552,7 @@ function approachSecRebarView(p, c, i, s) {
     if (r.shear.dia) for (let x = sx[0] + 150; x < sx[1]; x += n0(r.shear.ctc) || 300) d.line(x, yBot(x) + cv.bottom - 20, x, yTop(x) - cv.top + 20, { color: COLOR.YELLOW, layer: 'REBAR' });
     d.dimH(sec.x0, sec.x1, sec.topFar, Math.max(sec.topNear, sec.topFar) + th * 2);
     d.dimV(yBot(sec.x1), yTop(sec.x1), sec.x1, sec.x1 + th * 2.4);
-    return view(d, s, '단면 B-B');
+    return view(d, s, title);
 }
 
 /**
@@ -1579,7 +1580,7 @@ function wingScheduleRows(p, c, key, blockRows) {
 
 /** 브래킷 / 다우웰바 상세 (구조물 외면 부근만) */
 /** 접속슬래브 단면 A-A (구조물 길이방향 = 폭 Wa 방향 단면, ACulvert '측면도'): 주철근 점, 수평철근 선 */
-function approachSecARebarView(p, c, i, s) {
+function approachSecARebarView(p, c, i, s, title = '단면 A-A') {
     const D = approachDims(p, c, i);
     const r = getApproachRebar(c, i);
     const Y = approachLayout(p, c, i);
@@ -1623,7 +1624,7 @@ function approachSecARebarView(p, c, i, s) {
     d.dimH(x0, W, t, t + th * 6, undefined, { h: th * 0.7 });
     chain(MB.xs, MB.ctc, 0, -th * 4.2);
     d.dimV(0, t, W, W + th * 2, undefined, { h: th * 0.6 });
-    return view(d, s, '단면 A-A');
+    return view(d, s, title);
 }
 
 /** 다웰바 상세 (접속슬래브 ↔ 브래킷): 길이, 직경, 간격, 한쪽 절반 스티로폼(슬리브) — ACulvert '다웰바 상세도' */
@@ -1945,15 +1946,20 @@ export function listSheets(p, opts = {}) {
                 const bi = Math.max(0, Math.min(nbk - 1, ((a.s && a.s.ref) | 0) - 1));
                 const rows = rowsOf(bi).filter(r => r.cat === '접속슬래브' && String(r.desc || '').startsWith(`접속슬래브${i + 1}(`));
                 const s = Sa.scales.base;
-                const chunks = detailChunks(rows, Sa.rowsPerTable);
+                const acu = !!Sa.acuForm;
+                const isBr = (r) => /브래킷|다웰바/.test(String(r.desc || ''));
+                const mainRows = acu ? rows.filter(r => !isBr(r)) : rows, brRows = acu ? rows.filter(isBr) : [];
+                const chunks = detailChunks(mainRows, Sa.rowsPerTable);
+                const grade = `SD${fyOfCat(p, '접속슬래브')}`;
                 etc.push(mkItem('기타구조도', `접속슬래브 배근도(${i + 1})`, (m) => composeSheet(p, c, S, m, [
                     Sa.show.plan ? safe('평면', () => approachPlanRebarView(p, c, i, s)) : null,
-                    Sa.show.secA ? safe('단면 A-A', () => approachSecARebarView(p, c, i, s)) : null,
-                    Sa.show.secB ? safe('단면 B-B', () => approachSecRebarView(p, c, i, s)) : null,
-                    Sa.show.bracket ? safe('브래킷', () => approachBracketView(c, a, Sa.scales.bracket || 30, Sa.show.dowel, { p, i, rows })) : null,
+                    Sa.show.secA ? safe('단면 A-A', () => approachSecARebarView(p, c, i, s, acu ? '측 면 도' : '단면 A-A')) : null,
+                    Sa.show.secB ? safe('단면 B-B', () => approachSecRebarView(p, c, i, s, acu ? '단 면 도' : '단면 B-B')) : null,
+                    Sa.show.bracket ? safe('브래킷', () => approachBracketView(c, a, Sa.scales.bracket || 30, Sa.show.dowel, { p, i, rows }, ...(acu ? ['브래킷 상세도'] : []))) : null,
                     Sa.show.dowel ? safe('다웰바', () => dowelDetailView(a, Sa.scales.dowel || 30)) : null,
-                    Sa.show.shapes ? safe('철근상세', () => shapesBlock(chunks[0] ? chunks[0].rows : [], 3)) : null,
-                    Sa.show.table ? safe('재료표', () => tableBlock(chunks[0] ? chunks[0].rows : [], G, { title: '철 근 재 료 표', summary: rows, grade: `SD${fyOfCat(p, '접속슬래브')}` })) : null,
+                    Sa.show.shapes ? safe('철근상세', () => shapesBlock([...(chunks[0] ? chunks[0].rows : []), ...brRows], 3)) : null,
+                    Sa.show.table ? safe('재료표', () => tableBlock(chunks[0] ? chunks[0].rows : [], G, { title: '철 근 재 료 표', summary: mainRows, grade })) : null,
+                    Sa.show.table && brRows.length ? safe('브래킷·다웰바 재료표', () => tableBlock(brRows, G, { title: '브래킷 및 다웰바 재료표', summary: brRows, grade })) : null,
                 ])));
             });
         }

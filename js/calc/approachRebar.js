@@ -13,7 +13,7 @@ import { getApproach, approachSection, approachPlan } from './approachGeom.js';
 import { sectionGeom } from './sectionGeom.js';
 import { getDesign, DB_WHEEL, isLsd, lsdMaterial } from './design.js';
 import { flexureLsd, requiredAsLsd, shearLsd, serviceLsd } from './rcLsd.js';
-import { barArea, barD, materials, getSettings, coverOf, devLength, lapLength } from './rebar.js';
+import { barArea, barD, materials, getSettings, coverOf, devLength, lapLength, getRebarCommon } from './rebar.js';
 import { shapeFromPts } from './barShapes.js';
 import { defaultBracketRebar } from './rebarHaunch.js';
 import { flexure, shear as rcShear, crack } from './rcDesign.js';
@@ -173,15 +173,18 @@ export function approachBars(p, c, i) {
     const out = [];
     const Y = approachLayout(p, c, i);
     const Lmain = Y.Lm;
+    const mk = getRebarCommon(p).marks;
+    const pre = (k, d) => (mk[k] != null ? String(mk[k]) : d);
+    const pM = pre('apMain', 'AS'), pH = pre('apHorz', 'AH'), pV = pre('apShear', 'AV'), pB = pre('apBracket', 'BR');
     const shp = (A, hook) => (hook ? { shape: 3, dims: { A: hook, B: Math.round(A), C: hook } } : { shape: 1, dims: { A: Math.round(A) } });
     for (const [k, t] of [['top', '상면'], ['bottom', '하면']]) {
         const m = r.main[k];
         if (!m.dia) continue;
         const hook = k === 'bottom' ? Y.hookB : 0;
         const M = Y.main[k];
-        out.push({ desc: `${name} ${t} 주철근`, prefix: 'AS', dia: m.dia, ...shp(Lmain, hook), count: M.xs.length, main: true, long: true });
-        if (M.nFanS) out.push({ desc: `${name} ${t} 주철근 (시점 사각)`, prefix: 'AS', dia: m.dia, ...shp(Lmain / Y.sinS, hook), count: M.nFanS, main: true, long: true });
-        if (M.nFanE) out.push({ desc: `${name} ${t} 주철근 (종점 사각)`, prefix: 'AS', dia: m.dia, ...shp(Lmain / Y.sinE, hook), count: M.nFanE, main: true, long: true });
+        out.push({ desc: `${name} ${t} 주철근`, prefix: pM, dia: m.dia, ...shp(Lmain, hook), count: M.xs.length, main: true, long: true });
+        if (M.nFanS) out.push({ desc: `${name} ${t} 주철근 (시점 사각)`, prefix: pM, dia: m.dia, ...shp(Lmain / Y.sinS, hook), count: M.nFanS, main: true, long: true });
+        if (M.nFanE) out.push({ desc: `${name} ${t} 주철근 (종점 사각)`, prefix: pM, dia: m.dia, ...shp(Lmain / Y.sinE, hook), count: M.nFanE, main: true, long: true });
     }
     for (const [k, t] of [['top', '상면'], ['bottom', '하면']]) {
         const m = r.horz[k];
@@ -192,7 +195,7 @@ export function approachBars(p, c, i) {
         const mx = Math.round(Math.max(...H.len)), mn = Math.round(Math.min(...H.len));
         const base = shp(mx, hook);
         const lp = approachLap(p, c, (mx + mn) / 2 + 2 * hook, m.dia);
-        out.push({ desc: `${name} ${t} 수평철근${mx !== mn ? ' (변화)' : ''}`, prefix: 'AH', dia: m.dia, ...base, ...(mx !== mn ? { vars: hook ? { b: mn } : { a: mn } } : {}), count: H.ys.length, main: false, long: true, ...lp });
+        out.push({ desc: `${name} ${t} 수평철근${mx !== mn ? ' (변화)' : ''}`, prefix: pH, dia: m.dia, ...base, ...(mx !== mn ? { vars: hook ? { b: mn } : { a: mn } } : {}), count: H.ys.length, main: false, long: true, ...lp });
     }
     const sh = r.shear;
     if (sh.dia) {
@@ -200,9 +203,15 @@ export function approachBars(p, c, i) {
         const sd = shearDims(p, sh.type, { t: D.t, cA: cv.top, cB: cv.bottom, dm: barD(r.main.bottom.dia), ds: barD(sh.dia), nMain: +sh.n || 4, sp, dia: sh.dia });
         const nx = Math.max(1, Math.floor(Lmain / Math.max(50, n0(sh.ctc))) + 1);
         const ny = Math.max(1, Math.ceil((D.Wa - 2 * cv.side) / ((+sh.n || 4) * sp)));
-        out.push({ desc: `${name} 전단철근`, prefix: 'AV', dia: sh.dia, shape: sd.shape, dims: sd.dims, count: nx * ny, main: false });
+        out.push({ desc: `${name} 전단철근`, prefix: pV, dia: sh.dia, shape: sd.shape, dims: sd.dims, count: nx * ny, main: false });
     }
-    out.push(...bracketBars(p, c, i).rows);
+    out.push(...bracketBars(p, c, i).rows.map(o => ({ ...o, prefix: pB })));
+    // 다웰바 (구조물 쪽 받침부, ACulvert 'D3 D25 L=400 x 36'): 접속슬래브 폭 / CTC
+    const dw = D.a.dowel || {};
+    if (dw.dia && n0(dw.ctc) > 0 && n0(dw.len) > 0) {
+        const n = Math.max(1, Math.floor((D.Wa - 2 * cv.side) / n0(dw.ctc)) + 1);
+        out.push({ desc: `${name} 다웰바`, prefix: pB, dia: dw.dia, shape: 1, dims: { A: Math.round(n0(dw.len)) }, count: n, main: false });
+    }
     return out;
 }
 

@@ -1,4 +1,4 @@
-// 도면 D-2, D-4 (신축이음·시공이음 상세 표기) (옹벽식 날개벽 활동방지벽 상세·주철근 조립도), D-3 (ACulvert 블록 구성: 공통 뷰는 첫 BLOCK, 블록당 4장)
+// 도면 D-2, D-4 (신축이음·시공이음 상세 표기), D-5 (접속슬래브 배근도) (옹벽식 날개벽 활동방지벽 상세·주철근 조립도), D-3 (ACulvert 블록 구성: 공통 뷰는 첫 BLOCK, 블록당 4장)
 globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
 import fs from 'fs'; import zlib from 'zlib'; import path from 'path'; import { pathToFileURL } from 'url';
 const R = (m) => pathToFileURL(path.resolve('js', m)).href;
@@ -43,5 +43,21 @@ if (fs.existsSync(a371)) {
     const need = ['실런트 20MMX25MM', '지수판 230MMX9.5MM', '방수재', 'DOWEL CAP', '녹막이 페인트(2회)', '우수유입방지벽', '채움재 (T=20MM)', '수팽창성 지수재', 'DOWEL BAR Φ'];
     const miss = need.filter(k => !tt.includes(k));
     chk(!miss.length, `신축이음·시공이음 상세 표기${miss.length ? ' 없음: ' + miss.join(', ') : ''}`);
+}
+// D-5: 접속슬래브 배근도 ACulvert 형식 (본체 기호 숫자, 브래킷·다웰바 D1~D3 별도 재료표, 뷰 제목)
+{
+    const BS = await import(R('calc/barSchedule.js'));
+    const AG = await import(R('calc/approachGeom.js'));
+    const p = M.normalizeProject(M.exampleProject());
+    p.culverts[0].approach = AG.defaultApproach(p.culverts[0]);
+    p.rebarCommon = { ...(p.rebarCommon || {}), marks: { apMain: '', apHorz: '', apShear: '', apBracket: 'D' } };
+    p.output = { drawing: { culverts: { 0: { approach: { acuForm: true } } } } };
+    store.replace(p);
+    const rows = BS.scheduleRows(store.project, store.project.culverts[0], 0).filter(r => r.cat === '접속슬래브' && /접속슬래브1/.test(r.desc));
+    const mk = rows.map(r => r.mark);
+    chk(mk.filter(x => /^\d+$/.test(x)).length >= 4 && mk.filter(x => /^D\d+$/.test(x)).length >= 2 && rows.some(r => /다웰바/.test(r.desc)), `기호 ${mk.join(' ')}`);
+    const sh = SH.flatSheets(SH.listSheets(store.project)).find(x => /접속슬래브 배근도\(1\)/.test(x.title));
+    const tt = txt(sh.build());
+    chk(['측 면 도', '단 면 도', '브래킷 상세도', '브래킷 및 다웰바 재료표'].every(k => tt.includes(k)), '뷰 제목·브래킷 및 다웰바 재료표');
 }
 console.log(`${n}건 중 실패 ${fail}`);

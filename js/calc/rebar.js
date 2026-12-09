@@ -116,6 +116,8 @@ export const MARK_KEYS = [
     ['midWall', '중간벽체', 'O'], ['column', '기둥철근', 'P'], ['beam', '보철근', 'G'], ['horz', '수평철근', 'D'],
     ['shear', '전단철근', 'S'], ['haunch', '헌치철근', 'H'], ['corner', '단절점부철근', 'R'], ['road', '차도부철근', 'A'],
     ['plate', '신축이음 받침판', 'E'],
+    // 접속슬래브 (ACulvert 배근도: 본체 숫자 1~8 → 빈칸, 브래킷·다웰바 D1~D3 → D)
+    ['apMain', '접속슬래브 주철근', 'AS'], ['apHorz', '접속슬래브 수평철근', 'AH'], ['apShear', '접속슬래브 전단철근', 'AV'], ['apBracket', '접속슬래브 브래킷·다웰바', 'BR'],
 ];
 export const DEFAULT_MARKS = Object.fromEntries(MARK_KEYS.map(([k, , v]) => [k, v]));
 
