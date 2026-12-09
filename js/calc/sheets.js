@@ -668,6 +668,85 @@ function columnView(c, Sg) {
     return view(d, s, `기둥단면도 : 벽체${cw.index + 1}`);
 }
 
+/** 도면을 사각형으로 잘라낸 새 Drawing (선·폴리선은 잘라내고, 원·글자는 기준점이 안에 있을 때만) */
+export function clipDrawing(src, x0, y0, x1, y1) {
+    const d = new Drawing({ textHeight: src.textHeight });
+    const inside = (x, y) => x >= x0 - 1e-6 && x <= x1 + 1e-6 && y >= y0 - 1e-6 && y <= y1 + 1e-6;
+    const seg = (ax, ay, bx, by) => {      // Liang–Barsky
+        let t0 = 0, t1 = 1;
+        const dx = bx - ax, dy = by - ay;
+        for (const [pp, q] of [[-dx, ax - x0], [dx, x1 - ax], [-dy, ay - y0], [dy, y1 - ay]]) {
+            if (Math.abs(pp) < 1e-12) { if (q < 0) return null; continue; }
+            const r = q / pp;
+            if (pp < 0) { if (r > t1) return null; if (r > t0) t0 = r; } else { if (r < t0) return null; if (r < t1) t1 = r; }
+        }
+        return [ax + t0 * dx, ay + t0 * dy, ax + t1 * dx, ay + t1 * dy];
+    };
+    for (const e of src.entities) {
+        const { type, ...st } = e;
+        if (e.type === 'line') {
+            const q = seg(e.x1, e.y1, e.x2, e.y2);
+            if (q) d.entities.push({ ...e, x1: q[0], y1: q[1], x2: q[2], y2: q[3] });
+        } else if (e.type === 'pline') {
+            const pts = e.closed ? [...e.pts, e.pts[0]] : e.pts;
+            if (pts.every(([x, y]) => inside(x, y))) { d.entities.push({ ...e, pts: e.pts.map(q => q.slice()) }); continue; }
+            for (let i = 1; i < pts.length; i++) {
+                const q = seg(pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1]);
+                if (q) d.entities.push({ ...st, type: 'line', x1: q[0], y1: q[1], x2: q[2], y2: q[3], pts: undefined, closed: undefined });
+            }
+        } else if (e.type === 'hatch') {
+            if (e.pts.every(([x, y]) => inside(x, y))) d.entities.push({ ...e });
+        } else if (e.type === 'circle' || e.type === 'arc') {
+            if (inside(e.cx, e.cy)) d.entities.push({ ...e });
+        } else if (e.type === 'text') {
+            if (inside(e.x, e.y)) d.entities.push({ ...e });
+        }
+    }
+    // 잘린 경계: 파단선 (일점쇄선)
+    d.pline([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], { color: COLOR.GRAY, layer: 'CUT', dash: 'center', closed: true });
+    return d;
+}
+
+/** 단면 + 주철근(1 CYCLE) 을 그린 뒤 부위만 잘라낸 상세 */
+function sectionDetail(p, c, bi, s, rect, extra) {
+    const d = vd(s);
+    drawSection(d, c, bi, { simple: true });
+    try {
+        const lay = syncMarks(p, c, bi, mainBarLayout(p, c, bi, { cycles: [1] }), 'straight');
+        drawBars(d, lay, lay.bars, { color: BAR_COLOR });
+    } catch { /* 배근 없음 */ }
+    const out = clipDrawing(d, ...rect);
+    if (extra) extra(out, out.textHeight);
+    return out;
+}
+
+/** 부상방지저판 상세 (좌측 날개, 치수 brW · t · t1) */
+function antiFloatView(p, c, bi, s) {
+    const g = sectionGeom(c, bi);
+    const af = g.antiFloat;
+    if (!af) return null;
+    const lean = g.lean ? g.lean.t : 0;
+    const d = sectionDetail(p, c, bi, s, [-af.brW - 300, -lean - 150, g.WL + 700, af.t + af.t1 + 900], (o, th) => {
+        o.dimH(-af.brW, 0, -lean, -lean - th * 2.2);
+        o.dimV(0, af.t, -af.brW, -af.brW - th * 2.2);
+        if (af.t1 > 0) o.dimV(af.t, af.t + af.t1, 0, -th * 1.2);
+    });
+    return view(d, s, '부상방지저판 상세');
+}
+
+/** 중분대 상세 (U형 수로 가운데 턱, 치수 Gw · Gh) */
+function medianView(p, c, bi, s) {
+    const g = sectionGeom(c, bi);
+    const m = g.median;
+    if (!m) return null;
+    const LT = g.LT || (g.slabs && g.slabs[0] && g.slabs[0].t) || 0;
+    const d = sectionDetail(p, c, bi, s, [m.x0 - 700, -150, m.x1 + 700, LT + m.h + 600], (o, th) => {
+        o.dimH(m.x0, m.x1, LT + m.h, LT + m.h + th * 2.2);
+        o.dimV(LT, LT + m.h, m.x1, m.x1 + th * 2.2);
+    });
+    return view(d, s, '중분대 상세');
+}
+
 function railView(c, kind, s, title) {
     if (!parapetApplicable(c)) return null;
     const pp = getParapet(c);
@@ -752,7 +831,7 @@ function wingGeneralViews(p, c, Sg) {
     const drainOf = (key) => c.wings && c.wings.dim && c.wings.dim[key] && c.wings.dim[key].wall && c.wings.dim[key].wall.drain;
     const wallFillOf = (key) => c.wings && c.wings.dim && c.wings.dim[key] && c.wings.dim[key].wall && c.wings.dim[key].wall.fill;
     const qG = (() => { try { return getQuantityOptions(p, Math.max(0, (p.culverts || []).indexOf(c))).general; } catch { return {}; } })();
-    const fill = { slope: +((getDesign(p).wing || {}).slope) || 0, nonwoven: qG.nonwovenRule, detailA: !!Sg.show.wingDrain };
+    const fill = { slope: +((getDesign(p).wing || {}).slope) || 0, nonwoven: qG.nonwovenRule, detailA: !!Sg.show.wingDrain, line: Sg.fillLine !== false, dims: !!Sg.fillDim };
     // 단면 절단선 문자: 끝(시점/종점)마다 옹벽식 날개벽 순서대로 A-B, C-D
     const cuts = {};
     for (const end of ['S', 'E']) wallW.filter(w => w.key[0] === end).forEach((w, i) => { cuts[w.key] = [String.fromCharCode(65 + i * 2), String.fromCharCode(66 + i * 2)]; });
@@ -926,10 +1005,15 @@ function planRebarView(p, c, bi, which, Ss) {
     const acuNm = { top: '상 부 슬 래 브', bottom: '하 부 슬 래 브', mid: '중 간 슬 래 브' }[which];
     if (!SCR.plan) return null;
     const s = Ss.scales.plan || Ss.scales.base;
-    const d = SCR.plan.planDrawing(p, c, bi, { view: which });
     const nm = which === 'top' ? '상부슬래브' : which === 'bottom' ? '하부슬래브' : '중간슬래브';
-    const drop = d.entities.filter(e => e.type === 'text' && /철근배치도$/.test(e.str)).map(e => e.str);
-    return view(d, s, Ss.acuLayout ? `${acuNm} - 1단` : `평면 배근도 (${nm})`, { dropText: drop });
+    const one = (face) => {
+        const d = SCR.plan.planDrawing(p, c, bi, { view: which, face, bottomDim: !!Ss.show.planDim });
+        const drop = d.entities.filter(e => e.type === 'text' && /철근배치도$/.test(e.str)).map(e => e.str);
+        const fn = face ? (face === 'U' ? ' 상면' : ' 하면') : '';
+        return view(d, s, Ss.acuLayout ? `${acuNm}${fn} - 1단` : `평면 배근도 (${nm}${fn})`, { dropText: drop });
+    };
+    // 상,하면 전체표현 (planMode 'all'): 면마다 블록 전체 길이 뷰 2개
+    return Ss.planMode === 'all' ? [one('U'), one('L')] : one(null);
 }
 
 function wallRebarView(p, c, bi, member, Ss) {
@@ -1991,6 +2075,8 @@ export function listSheets(p, opts = {}) {
                 Ss.show.sfd && first ? safe('SFD', () => forceView(p, c, bi, 'SFD', Ss.scales.sfd)) : null,
                 Ss.show.rail && first ? safe('난간벽', () => railView(c, 'rail', Ss.scales.rail, '난간벽 상세')) : null,
                 Ss.show.cut && first ? safe('차수벽', () => railView(c, 'cut', Ss.scales.cut, '차수벽 상세')) : null,
+                Ss.show.anti && first ? safe('부상방지저판', () => antiFloatView(p, c, bi, Ss.scales.anti || 30)) : null,
+                Ss.show.median && first ? safe('중분대', () => medianView(p, c, bi, Ss.scales.median || 30)) : null,
                 ...(Ss.show.bracket && bi === 0 ? bodyBracketViews(p, c, Ss.scales.bracket || 30, rowsOf) : []),
                 Ss.show.note && first ? safe('노트', () => notes(p, c, G, 'struct')) : null,
                 ...(Ss.acuLayout && Ss.show.table ? (() => { const dr = rowsOf(bi).filter(isDowelRow); return dr.length ? [safe('다웰바 재료표', () => tableBlock(dr, G, { title: '신축이음 다웰바 재료표', summary: dr, unitM: Ss.unitM, grade: `SD${fyOfCat(p, '')}` }))] : []; })() : []),
@@ -2010,9 +2096,9 @@ export function listSheets(p, opts = {}) {
             ])));
             const planViews = (m) => composeSheet(p, c, S, m, [
                 Ss.show.planSection && !wallSheet && !Ss.acuLayout ? safe('표준단면도', () => sectionView(p, c, bi, Ss.scales.std, '표준단면도')) : null,
-                Ss.show.planTop && g0 && g0.kind !== 'U' ? safe('상부 평면', () => planRebarView(p, c, bi, 'top', Ss)) : null,
-                Ss.show.planMid && g0 && g0.kind === 'DOUBLE' ? safe('중간 평면', () => planRebarView(p, c, bi, 'mid', Ss)) : null,
-                Ss.show.planBottom ? safe('하부 평면', () => planRebarView(p, c, bi, 'bottom', Ss)) : null,
+                ...[].concat(Ss.show.planTop && g0 && g0.kind !== 'U' ? safe('상부 평면', () => planRebarView(p, c, bi, 'top', Ss)) : null),
+                ...[].concat(Ss.show.planMid && g0 && g0.kind === 'DOUBLE' ? safe('중간 평면', () => planRebarView(p, c, bi, 'mid', Ss)) : null),
+                ...[].concat(Ss.show.planBottom ? safe('하부 평면', () => planRebarView(p, c, bi, 'bottom', Ss)) : null),
             ]);
             if (SCR.plan && (Ss.show.planTop || Ss.show.planBottom || (Ss.show.planSection && !wallSheet))) str.push(mkItem('구조도', T(), planViews));
             // (3) 수평 / 전단

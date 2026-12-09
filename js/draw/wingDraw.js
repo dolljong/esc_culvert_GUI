@@ -137,11 +137,18 @@ export function drawWallSection(d, row, ox = 0, oy = 0, sfx = '', opts = {}) {
         const gst = { color: COLOR.YELLOW, layer: 'GROUND' };
         // 날개벽 성토 입력 (fill: SL 수평 거리, SH 높이, slope1 1:n) 이 있으면 그 모양, 없으면 설계조건 배면 경사(°)
         const n1 = +(f.shape && f.shape.slope1) || 0;
-        if (n1 > 0) {
+        if (f.line === false) { /* 성토라인 표시 안함 */ } else if (n1 > 0) {
             const SL = Math.max(0, +f.shape.SL || 0), SH = Math.max(500, Math.min(+f.shape.SH || 2000, 3000));
             d.pline([[x0, y0], [x0 - SL, y0], [x0 - SL - SH * n1, y0 + SH]], gst);
             const xm = x0 - SL - SH * n1 / 2, ym = y0 + SH / 2;
             d.text(xm - th * 0.8, ym + th * 0.4, `성토 1:${n1}`, { ...G, h: th * 0.7, align: 'right' });
+            if (f.dims) {
+                // 성토라인 치수: 소단 SL, 높이 SH, 경사 수평거리
+                const yd = y0 + SH + th * 1.8;
+                if (SL > 0) d.dimH(x0 - SL, x0, y0, yd);
+                d.dimH(x0 - SL - SH * n1, x0 - SL, y0 + SH, yd);
+                d.dimV(y0, y0 + SH, x0 - SL - SH * n1, x0 - SL - SH * n1 - th * 2);
+            }
         } else {
             const sl = Math.max(0, +f.slope || 0) * Math.PI / 180;
             const Lf = Math.max(1500, s.W * 0.6);

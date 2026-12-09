@@ -168,4 +168,44 @@ if (fs.existsSync(a371)) {
     const a3f = SH.flatSheets(SH.listSheets(store.project)).find(x => /일반도\(1\)/.test(x.title)).build();
     chk(titles(a3).includes(100) && Math.max(...titles(a3f)) > 100, `A3: 고정 ${[...new Set(titles(a3))].join(',')}${a3.overflow ? ' (넘침 표시)' : ''} / 해제 ${[...new Set(titles(a3f))].join(',')}`);
 }
+// P3-9: 쓰이지 않던 도면설정 — 부상방지저판·중분대 상세, 평면배근도 상하면 전체·하단 Dim, 성토라인 표시·치수
+{
+    const p = M.normalizeProject(M.exampleProject());
+    const c = p.culverts[0];
+    c.section.antiFloat = { ...(c.section.antiFloat || {}), use: true, brW: 300, brH2: 600 };
+    store.replace(p);
+    const s1 = SH.flatSheets(SH.listSheets(store.project)).find(x => /BLOCK1 구조도 \(1\)/.test(x.title));
+    chk(txt(s1.build()).includes('부상방지저판 상세'), '구조도(1) 부상방지저판 상세');
+    const pu = M.normalizeProject(M.exampleProject());
+    const cu = M.defaultCulvert('U형수로', 'U형');
+    cu.section.B = [2000, 2000]; cu.section.cells = 2; cu.section.median = { use: true, Gw: 400, Gh: 500 };
+    pu.culverts = [cu];
+    store.replace(M.normalizeProject(pu));
+    const u1 = SH.flatSheets(SH.listSheets(store.project)).find(x => /구조도 \(1\)/.test(x.title));
+    chk(u1 && txt(u1.build()).includes('중분대 상세'), 'U형 중분대 상세');
+    const pa = M.normalizeProject(M.exampleProject());
+    pa.output = { drawing: { culverts: { 0: { struct: { planMode: 'all', show: { planDim: true } } } } } };
+    store.replace(pa);
+    const tp = SH.flatSheets(SH.listSheets(store.project)).filter(x => /BLOCK1 구조도/.test(x.title)).flatMap(x => txt(x.build()));
+    chk(['평면 배근도 (상부슬래브 상면)', '평면 배근도 (상부슬래브 하면)', '평면 배근도 (하부슬래브 상면)', '평면 배근도 (하부슬래브 하면)'].every(k => tp.includes(k)), '상,하면 전체표현 → 면별 뷰');
+}
+// P3-9: 성토라인 표시 끄기 / 치수
+{
+    const WG = await import(R('calc/wingGeom.js'));
+    const mk = (gen) => {
+        const p = M.normalizeProject(M.exampleProject());
+        const c = p.culverts[0];
+        c.wings = c.wings || {};
+        c.wings.pos = c.wings.pos || WG.defaultWingPosFor(c);
+        c.wings.dim = { ...(c.wings.dim || {}), SR: { ...((c.wings.dim || {}).SR || {}), wall: WG.defaultWallDim(c) } };
+        p.output = { drawing: { culverts: { 0: { gen } } } };
+        store.replace(p);
+        return SH.flatSheets(SH.listSheets(store.project)).find(x => /일반도\(2\)/.test(x.title)).build();
+    };
+    const on = mk({}), off = mk({ fillLine: false }), dim = mk({ fillDim: true });
+    const nSlope = (d) => txt(d).filter(t => t === '성토 1:1.5').length;
+    const nDim = (d) => d.entities.filter(e => e.layer === 'DIM' || e.layer === 'DIMS').length;
+    chk(nSlope(on) === 2 && nSlope(off) === 0, `성토라인 표시 켬 ${nSlope(on)} / 끔 ${nSlope(off)}`);
+    chk(nDim(dim) > nDim(on), `성토라인 치수 ${nDim(on)} → ${nDim(dim)}`);
+}
 console.log(`${n}건 중 실패 ${fail}`);

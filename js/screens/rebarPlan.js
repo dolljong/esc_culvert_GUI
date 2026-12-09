@@ -138,11 +138,15 @@ export function planDrawing(p, c, bi, opts = {}) {
             d.line(...T(fr.uS(v), v), ...T(fr.uE(v), v), { color: COLOR.GREEN, dash: 'hidden', layer: 'HIDDEN' });
         }
     }
+    // opts.face: 'U' | 'L' 이면 그 면만 블록 전체 길이로 (상,하면 전체표현), 없으면 왼쪽 절반 상면 · 오른쪽 절반 하면 (분리표현)
+    const oneFace = opts.face === 'U' || opts.face === 'L' ? opts.face : null;
     const uMid = (fr.uS(vref) + fr.uE(vref)) / 2;
     const yTop = -fr.vL, yBot = -fr.vR;
-    d.line(uMid, yTop + th * 2, uMid, yBot - th * 2, { color: COLOR.CYAN, dash: 'center', layer: 'CENTER' });
-    d.text(uMid - th, yTop + th * 0.8, '상 면', { color: COLOR.GREEN, h: th, align: 'right', layer: 'TEXT' });
-    d.text(uMid + th, yTop + th * 0.8, '하 면', { color: COLOR.GREEN, h: th, align: 'left', layer: 'TEXT' });
+    if (!oneFace) {
+        d.line(uMid, yTop + th * 2, uMid, yBot - th * 2, { color: COLOR.CYAN, dash: 'center', layer: 'CENTER' });
+        d.text(uMid - th, yTop + th * 0.8, '상 면', { color: COLOR.GREEN, h: th, align: 'right', layer: 'TEXT' });
+        d.text(uMid + th, yTop + th * 0.8, '하 면', { color: COLOR.GREEN, h: th, align: 'left', layer: 'TEXT' });
+    } else d.text((fr.uS(vref) + fr.uE(vref)) / 2, yTop + th * 0.8, oneFace === 'U' ? '상 면' : '하 면', { color: COLOR.GREEN, h: th, layer: 'TEXT' });
     // 기준선
     d.line(...T(fr.uS(vref) - th, vref), ...T(fr.uE(vref) + th, vref), { color: COLOR.RED, dash: 'center', layer: 'CENTER' });
     d.text(fr.uE(vref) + th * 1.3, -vref, P.st && (getPlan(c, bi).ref), { color: COLOR.GREEN, h: th * 0.7, align: 'left', valign: 'middle', layer: 'TEXT' });
@@ -156,7 +160,7 @@ export function planDrawing(p, c, bi, opts = {}) {
         const ln = planBarLine(fr, vref, q, cov, cov);
         if (!ln) continue;
         const uq = ln.A + ln.k * vref;
-        const face = uq <= uMid ? 'U' : 'L';
+        const face = oneFace || (uq <= uMid ? 'U' : 'L');
         const bars = layOf(q.zone).bars.filter(b => b.member === view && b.face === face && b.cycle === q.cycle && b.layer === 1);
         const cur = q.zone === opts.zone;
         for (const b of bars) {
@@ -176,20 +180,20 @@ export function planDrawing(p, c, bi, opts = {}) {
     const hl = horzLayout(p, c, bi);
     const hPre = (getRebarCommon(p).marks.horz) || 'D';
     let hn = 0;
-    for (const face of ['U', 'L']) {
+    for (const face of oneFace ? [oneFace] : ['U', 'L']) {
         const F = hl.faces.find(x => x.member === view && x.face === face);
         if (!F) continue;
         hn = horzMarks(hl).no(F);
         for (const dot of F.dots) {
             const v = fr.vOfX(dot.pt[0]);
-            const ua = face === 'U' ? fr.uS(v) + cov / fr.sin0 : uMid;
-            const ub = face === 'U' ? uMid : fr.uE(v) - cov / fr.sin1;
+            const ua = face === 'U' || oneFace ? fr.uS(v) + cov / fr.sin0 : uMid;
+            const ub = face === 'U' && !oneFace ? uMid : fr.uE(v) - cov / fr.sin1;
             if (ub > ua) d.line(...T(ua, v), ...T(ub, v), { color: COLOR.MAGENTA, layer: 'REBAR' });
         }
         const mid = F.dots[Math.floor(F.dots.length / 2)];
         if (mid) {
             const v = fr.vOfX(mid.pt[0]);
-            const u = face === 'U' ? (fr.uS(v) + uMid) / 2 : (uMid + fr.uE(v)) / 2;
+            const u = oneFace ? (fr.uS(v) + fr.uE(v)) / 2 : face === 'U' ? (fr.uS(v) + uMid) / 2 : (uMid + fr.uE(v)) / 2;
             const q = [u + th * 2, yBot - th * 3.5];
             d.line(u, -v, q[0], q[1] + th * 0.7, { color: COLOR.RED, layer: 'MARK' });
             d.bubble(q[0], q[1], `${hPre}${hn}`, { r: th * 0.7, color: COLOR.RED, textColor: COLOR.GREEN });
@@ -230,9 +234,15 @@ export function planDrawing(p, c, bi, opts = {}) {
     }
     const end = fr.uE(vref) - (u0 + t);
     if (end > 1) d.dimH(u0 + t, fr.uE(vref), yRef, yD, fmtLen(end), { h: th * 0.55 });
+    // 하단부 주철근 배치 치수 (opts.bottomDim, 설정 '슬래브평면도 하단부 주철근Dim 표시')
+    if (opts.bottomDim) {
+        const yB = yBot - th * 3.4;
+        for (const it of items) if (it.b - it.a >= 1) d.dimH(u0 + it.a, u0 + it.b, yBot, yB, it.t, { h: th * 0.55 });
+        if (end > 1) d.dimH(u0 + t, fr.uE(vref), yBot, yB, fmtLen(end), { h: th * 0.55 });
+    }
     d.dimH(fr.uS(fr.vR), fr.uE(fr.vR), yBot, yBot - th * 1.6, undefined, { h: th * 0.7 });
     d.dimV(yBot, yTop, Math.min(fr.uS(fr.vL), fr.uS(fr.vR)), Math.min(fr.uS(fr.vL), fr.uS(fr.vR)) - th * 2, fmtLen(fr.W), { h: th * 0.7 });
-    d.text(uMid, yBot - th * 5.8, `BLOCK ${bi + 1}  ${(VIEW_OPTS.find(o => o.value === view) || {}).label || ''} 철근배치도`, { color: COLOR.WHITE, h: th * 1.1, valign: 'top', layer: 'TEXT' });
+    d.text(uMid, yBot - th * (opts.bottomDim ? 8.2 : 5.8), `BLOCK ${bi + 1}  ${(VIEW_OPTS.find(o => o.value === view) || {}).label || ''} 철근배치도`, { color: COLOR.WHITE, h: th * 1.1, valign: 'top', layer: 'TEXT' });
     void planCover;
     d.legend = '철근배치';
     return d;
