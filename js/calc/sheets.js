@@ -94,9 +94,9 @@ export function defaultCulvertDrawing() {
         wing: {
             show: {
                 back: true, front: true, secA: true, secB: true, rail: true, shapes: true, table: true, secBFront: true,
-                wBack: true, wFront: true, wStart: true, wEnd: true, fTop: true, fBottom: true, mainS: true, mainE: true, wShapes: true, wTable: true,
+                wBack: true, wFront: true, wStart: true, wEnd: true, fTop: true, fBottom: true, mainS: true, mainE: true, wKey: true, wShapes: true, wTable: true,
             },
-            tableMode: 'all', scales: { base: 50 }, barGap: 1000, rowsPerTable: 70,
+            tableMode: 'all', scales: { base: 50, key: 20 }, barGap: 1000, rowsPerTable: 70,
         },
         approach: {
             show: { plan: true, secA: true, secB: true, bracket: true, dowel: true, shapes: true, table: true },
@@ -197,7 +197,7 @@ export const SETTINGS_UI = {
                     ['check', 'show.back', '배면 (일체식)'], ['check', 'show.front', '전면 (일체식)'], ['check', 'show.secA', '단면 A-A (일체식)'], ['check', 'show.secB', '단면 B-B (일체식)'],
                     ['check', 'show.rail', '난간벽상세 (일체식)'], ['check', 'show.shapes', '철근상세 (일체식)'], ['check', 'show.table', '철근재료표 (일체식)'], ['check', 'show.secBFront', '단면B-B정면도 (일체식)'],
                     ['check', 'show.wBack', '벽체배면 (옹벽식)'], ['check', 'show.wFront', '벽체전면 (옹벽식)'], ['check', 'show.wStart', '시점단면도 (옹벽식)'], ['check', 'show.wEnd', '종점단면도 (옹벽식)'],
-                    ['check', 'show.fTop', '저판상면 (옹벽식)'], ['check', 'show.fBottom', '저판하면 (옹벽식)'], ['check', 'show.mainS', '주철근 조립도 시점측(옹벽식)'], ['check', 'show.mainE', '주철근 조립도 종점측(옹벽식)'],
+                    ['check', 'show.fTop', '저판상면 (옹벽식)'], ['check', 'show.fBottom', '저판하면 (옹벽식)'], ['check', 'show.mainS', '주철근 조립도 시점측(옹벽식)'], ['check', 'show.mainE', '주철근 조립도 종점측(옹벽식)'], ['check', 'show.wKey', '활동방지벽 상세 (옹벽식)'],
                     ['check', 'show.wShapes', '철근상세 (옹벽식)'], ['check', 'show.wTable', '철근재료표 (옹벽식)'],
                 ],
             },
@@ -1330,7 +1330,8 @@ function footingPlanView(c, key, face, s) {
     return view(d, s, face === 'top' ? '저판 상면 배근도' : '저판 하면 배근도');
 }
 
-function wallSectionRebarView(c, key, end, s) {
+/** opt = { cycle: 1|2 (주철근 조립도), title } */
+function wallSectionRebarView(c, key, end, s, opt = {}) {
     const rows = wingRows(c, key);
     const row = rows[end] || rows[0];
     const r = getWingRebar(c, key);
@@ -1349,9 +1350,13 @@ function wallSectionRebarView(c, key, end, s) {
     const pts = [];
     if (m.wall && m.wall.place) {
         const yb0 = cv, yt0 = sct.WH - cv;
-        d.pline([[backAt(yt0) + cv, yt0], [st.xb0 + cv, Math.max(yb0, sct.BF1)], [st.xb0 + cv, yb0], [st.xb0 + cv - 400, yb0]], { color: BAR_COLOR, layer: 'REBAR' });
+        // 2Cycle: 배면 주철근 상단을 dR 만큼 내린다 (wingBars '벽체 배면 주철근(2Cycle)')
+        const ytB = opt.cycle === 2 && n0(m.wall.dR) > 0 ? yt0 - n0(m.wall.dR) : yt0;
+        d.pline([[backAt(ytB) + cv, ytB], [st.xb0 + cv, Math.max(yb0, sct.BF1)], [st.xb0 + cv, yb0], [st.xb0 + cv - 400, yb0]], { color: BAR_COLOR, layer: 'REBAR' });
         d.pline([[frontAt(yt0) - cv, yt0], [st.xb1 - cv, sct.yJ], [st.xb1 - cv, yb0], [st.xb1 - cv + 400, yb0]], { color: BAR_COLOR, layer: 'REBAR' });
-        pts.push([[backAt(sct.WH * 0.6) + cv, sct.WH * 0.6], `${marks.main}1`, m.wall.back, -1], [[frontAt(sct.WH * 0.6) - cv, sct.WH * 0.6], `${marks.main}2`, m.wall.front, 1]);
+        const yl = Math.min(sct.WH * 0.6, ytB - 100);
+        pts.push([[backAt(yl) + cv, yl], `${marks.main}${opt.cycle === 2 && n0(m.wall.dR) > 0 ? '1-1' : '1'}`, m.wall.back, -1], [[frontAt(sct.WH * 0.6) - cv, sct.WH * 0.6], `${marks.main}2`, m.wall.front, 1]);
+        if (opt.cycle && ytB < yt0) d.dimV(ytB, yt0, backAt(yt0) + cv, backAt(yt0) - th * 2, fmtLen(yt0 - ytB));
     }
     if (m.foot && m.foot.place) {
         const yT = (x) => (x <= st.xb0 ? sct.BF2 + (sct.BF1 - sct.BF2) * x / (st.xb0 || 1) : sct.BB1 + (sct.BB2 - sct.BB1) * (x - st.xb1) / ((sct.W - st.xb1) || 1)) - cv;
@@ -1374,7 +1379,59 @@ function wallSectionRebarView(c, key, end, s) {
     }
     d.dimH(0, sct.W, 0, -th * 2.5);
     d.dimV(0, sct.WH, sct.W, sct.W + th * 2.5);
-    return view(d, s, end === 0 ? '시점 단면도' : '종점 단면도');
+    return view(d, s, opt.title || (end === 0 ? '시점 단면도' : '종점 단면도'));
+}
+
+/** 옹벽식 주철근 조립도 (시점측/종점측, 1Cycle/2Cycle) */
+function wallMainAssemblyView(c, key, end, cycle, s) {
+    return wallSectionRebarView(c, key, end, s, { cycle, title: `주철근 조립도 ${end === 0 ? '시점측' : '종점측'} (${cycle}Cycle)` });
+}
+
+/** 옹벽식 활동방지벽 상세 (전단키 부근 저판 + 키, ㄷ형 수직철근·수평철근) */
+function wallKeyDetailView(c, key, end, s) {
+    const row = (wingRows(c, key)[end]) || wingRows(c, key)[0];
+    const sct = wallSection(row);
+    if (!sct.key) return null;
+    const r = getWingRebar(c, key);
+    const hz = (r && r.horz && r.horz.key) || {};
+    const d = vd(s);
+    const th = d.textHeight;
+    const cy = { color: COLOR.CYAN, layer: 'CONC' };
+    const kp = sct.key;
+    const x0 = kp[0][0], x1 = kp[1][0], T = Math.abs(kp[2][1]);
+    const yT = (x) => (x <= sct.stem.xb0 ? sct.BF2 + (sct.BF1 - sct.BF2) * x / (sct.stem.xb0 || 1) : x >= sct.stem.xb1 ? sct.BB1 + (sct.BB2 - sct.BB1) * (x - sct.stem.xb1) / ((sct.W - sct.stem.xb1) || 1) : Math.max(sct.BF1, sct.BB1));
+    const ext = Math.max(400, (x1 - x0) * 0.8);
+    const xa = Math.max(0, x0 - ext), xb = Math.min(sct.W, x1 + ext);
+    // 저판 일부 (양끝 절단선) + 활동방지벽
+    d.pline([[xa, yT(xa)], [xb, yT(xb)]], cy);
+    d.pline([[xa, 0], [x0, 0], [x0, -T], [x1, -T], [x1, 0], [xb, 0]], cy);
+    for (const xe of [xa, xb]) if (xe > 0 && xe < sct.W) d.line(xe, -th * 0.3, xe, yT(xe) + th * 0.3, { color: COLOR.CYAN, dash: 'center', layer: 'CENTER' });
+    if (xa <= 0) d.line(0, 0, 0, yT(0), cy);
+    if (xb >= sct.W) d.line(sct.W, 0, sct.W, yT(sct.W), cy);
+    const cv = 80;
+    const yTop = Math.min(yT(x0), yT(x1)) - cv;
+    const bar = { color: BAR_COLOR, layer: 'REBAR' };
+    if (hz.v) {
+        d.pline([[x0 + cv, yTop], [x0 + cv, -T + cv], [x1 - cv, -T + cv], [x1 - cv, yTop]], bar);
+        const q = [x1 + th * 3, -T / 2];
+        d.line(x1 - cv, -T / 2, q[0] - th * 0.7, q[1], { color: COLOR.RED, layer: 'MARK' });
+        d.text(q[0], q[1], `${hz.v} CTC ${n0(hz.ctc) || 300}`, { color: COLOR.GREEN, h: th * 0.6, align: 'left', valign: 'middle', layer: 'MARK' });
+    }
+    if (hz.h) {
+        const rr = Math.max(10, th * 0.12);
+        const step = n0(hz.ctc) || 300;
+        const ys = [];
+        for (let y = -T + cv + 25; y < -cv; y += step) ys.push(y);
+        for (const y of ys) for (const x of [x0 + cv + 25, x1 - cv - 25]) d.circle(x, y, rr, { color: BAR_COLOR, fill: BAR_COLOR, layer: 'REBAR' });
+        if (ys.length) {
+            const q = [x0 - th * 3, ys[0]];
+            d.line(x0 + cv + 25, ys[0], q[0] + th * 0.7, q[1], { color: COLOR.RED, layer: 'MARK' });
+            d.text(q[0], q[1], hz.h, { color: COLOR.GREEN, h: th * 0.6, align: 'right', valign: 'middle', layer: 'MARK' });
+        }
+    }
+    d.dimH(x0, x1, -T, -T - th * 2.5, fmtLen(x1 - x0));
+    d.dimV(-T, 0, x0, x0 - th * 5, fmtLen(T));
+    return view(d, s, `활동방지벽 상세 (H=${(sct.WH / 1000).toFixed(3)}m)`);
 }
 
 // ── 접속슬래브 배근 뷰 ───────────────────────────────────────────────
@@ -1832,7 +1889,12 @@ export function listSheets(p, opts = {}) {
                     Sw.show.wEnd ? safe('종점단면', () => wallSectionRebarView(c, w.key, 1, s)) : null,
                     Sw.show.fTop ? safe('저판상면', () => footingPlanView(c, w.key, 'top', s)) : null,
                     Sw.show.fBottom ? safe('저판하면', () => footingPlanView(c, w.key, 'bottom', s)) : null,
+                    Sw.show.wKey !== false ? safe('활동방지벽 시점', () => wallKeyDetailView(c, w.key, 0, Sw.scales.key || 20)) : null,
+                    Sw.show.wKey !== false ? safe('활동방지벽 종점', () => wallKeyDetailView(c, w.key, 1, Sw.scales.key || 20)) : null,
                 ])));
+                const asmViews = [];
+                for (const [end, on] of [[0, Sw.show.mainS], [1, Sw.show.mainE]]) if (on !== false) for (const cy of [1, 2]) asmViews.push(safe(`주철근 조립도 ${end}-${cy}`, () => wallMainAssemblyView(c, w.key, end, cy, s)));
+                if (asmViews.some(Boolean)) etc.push(mkItem('기타구조도', `${nmW}(${k++})`, (m) => composeSheet(p, c, S, m, asmViews)));
                 if (Sw.show.wShapes || Sw.show.wTable) for (const ch of detailChunks(sorted, Sw.rowsPerTable)) etc.push(mkItem('기타구조도', `${nmW}(${k++})`, (m) => detailPage(p, c, S, m, ch, sorted, { shapes: Sw.show.wShapes, table: Sw.show.wTable, grade: `SD${fyOfCat(p, '옹벽')}` })));
             }
         }
