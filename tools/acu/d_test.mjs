@@ -258,5 +258,6 @@ if (fs.existsSync(a371)) {
     const s1 = all.find(x => /BLOCK1 구조도 \(1\)/.test(x.title)).build();
     const a = s1.entities.find(e => e.type === 'text' && /^CYCLE - 1.*교대 배치$/.test(e.str));
     chk(!!a, '1Cycle 이음 교대 표현 뷰');
+    chk(g1.includes('시공이음상세'), '표준단면도 시공이음 지시 (P3-3)');
 }
 console.log(`${n}건 중 실패 ${fail}`);

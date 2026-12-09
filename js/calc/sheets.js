@@ -605,6 +605,18 @@ function sectionAnnot(d, p, c, bi) {
         tag('UL', cell.x0, cell.y1, 1, -1);
         tag('LL', cell.x0, cell.y0, 1, 1);
     }
+    // 시공이음 지시 (ACulvert 일반도 '시공이음상세': 좌측벽 첫 시공이음 위치를 원으로 두르고 지시선)
+    if (cell && SCR.cjoint && g.kind !== 'U') {
+        const cj = c.cjoint || SCR.cjoint.defaultCjoint(c);
+        const w0 = cj && Array.isArray(cj.walls) ? cj.walls[0] : null;
+        const H1 = w0 && (w0.n | 0) > 0 ? n0(w0.H1) : 0;
+        if (H1 > 0 && H1 < g.Htot) {
+            const xm = cell.x0 - n0(g.WL) / 2, r = Math.max(n0(g.WL) * 0.7, th * 1.2);
+            d.circle(xm, H1, r, { color: COLOR.RED, layer: 'MARK' });
+            const a = [xm + r * 0.707, H1 + r * 0.707];
+            d.leader([a, [a[0] + th * 2, a[1] + th * 2], [a[0] + th * 6, a[1] + th * 2]], '시공이음상세', st);
+        }
+    }
 }
 
 /** 서로 다른 단면의 블록 목록 [{ bi, list:[bi..] }] */
