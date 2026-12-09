@@ -334,6 +334,7 @@ function chAnalysis(rep, doc, x) {
         return;
     }
     doc.h2('부재력 집계 (설계단면력)');
+    if (df.plate) doc.note(`※ 휨모멘트·전단력은 3D Plate 해석 결과(${df.plate.name || 'MIDAS .anl'})의 Mxx·Vxx 를 블록 길이방향 ${df.plate.mode} 값으로 적용하였다. 축력과 하중조합 이름은 2D 골조 해석 값이다.`);
     const head = [['부재', '위치', '검토모델', 'Mu 상/외/좌 (kN·m)', 'Mu 하/내/우 (kN·m)', 'Nu (kN)', 'Vu (kN)', 'Ms 상/외/좌', 'Ms 하/내/우']];
     const rows = [];
     for (const g of df.groups) {

@@ -8,11 +8,14 @@
 // col = { label, span, s (m, 부재군 시점에서), model: '자동'|'상시'|'지진(기능)'|'지진(붕괴)',
 //         faceA: bool, faceB: bool,               모멘트 검토면 (슬래브: A=상면 B=하면, 벽: A=외측 B=내측, 중간벽: A=좌측 B=우측)
 //         sV (m), modelV, faceV: 'A'|'B' }
+// 3D Plate 결과 적용 (P4-1): c.plate3d.apply = 'Center'|'평균'|'최대' 이고 이 검토단면의 .anl 을 읽었으면
+//   M·Ms·V 를 판 결과(Mxx·Vxx)로 바꾼다 — 축력·조합 이름은 2D 값 유지, col.frame 에 2D 값, col.plate 에 방식.
 //
 // designForces(p, c, k) → { r (analyze 결과), groups: [{ id, label, faces:[nameA,nameB], cols: [{...col, M:{A,B}, Ms:{A,B}, N, V, ...}] }] }
 
 import { analyze } from './frame2d.js';
 import { getDesign } from './design.js';
+import { getPlateResult, plateSectionForces, envelopeLoads } from './plateMct.js';
 
 /** 단부(우각부) 휨 검토 위치: 부재 연단 | 절점 (골조 교점 — ACulvert) */
 export const MOMENT_AT_OPTS = ['부재 연단', '절점 (골조 교점)'];
@@ -116,6 +119,70 @@ export function getSecCheck(c) {
     return { wallShear: '슬래브연단에서 d위치', slabShear: '벽체 연단에서 d위치', momentAt: '부재 연단', custom: {}, ...(c.secCheck || {}) };
 }
 
+/** 단면검토에 쓸 3D Plate 결과 { mode, res, mesh, name } | null */
+export function plateApplied(p, c, k) {
+    const mode = c && c.plate3d && c.plate3d.apply;
+    if (!mode || mode === '사용 안 함') return null;
+    const R = getPlateResult((p.culverts || []).indexOf(c), k);
+    return R && R.res && R.mesh ? { mode, ...R } : null;
+}
+
+/**
+ * 판 결과로 검토 열의 M·Ms·V 를 바꾼다.
+ * 판 Mxx 의 부호(국부 z 방향)는 2D 해석과 다를 수 있어, 부재군마다 2D 모멘트와 같은 쪽이 되도록 부호를 맞춘다 (Σ 판·2D 의 부호).
+ */
+function applyPlate(pl, id, cols, r, svc) {
+    const raw = cols.map(col => {
+        const by = {};
+        const models = (col.model || '자동') === '자동' ? Object.keys(KINDS) : [col.model];
+        for (const mdl of models) {
+            const kinds = KINDS[mdl].filter(k2 => r.combos.some(x => x.kind === k2));
+            const lds = kinds.length ? envelopeLoads(pl.res, kinds) : [];
+            if (!lds.length) continue;
+            const f = plateSectionForces(pl.res, pl.mesh, id, col.s, lds, pl.mode);
+            const fv = plateSectionForces(pl.res, pl.mesh, id, col.sV ?? col.s, lds, pl.mode);
+            if (f) by[mdl] = { ...f, Vv: fv ? fv.V : f.V };
+        }
+        const ls = envelopeLoads(pl.res, svc);
+        return { by, svc: ls.length ? plateSectionForces(pl.res, pl.mesh, id, col.s, ls, pl.mode) : null };
+    });
+    // 부호 맞춤
+    let dot = 0;
+    cols.forEach((col, i) => {
+        const fr = Math.abs(col.M.A) >= Math.abs(col.M.B) ? col.M.A : col.M.B;
+        for (const f of Object.values(raw[i].by)) dot += (Math.abs(f.Mmax) >= Math.abs(f.Mmin) ? f.Mmax : f.Mmin) * fr;
+    });
+    const sg = dot < 0 ? -1 : 1;
+    cols.forEach((col, i) => {
+        const q = raw[i];
+        if (!Object.keys(q.by).length) return;
+        col.frame = { M: { ...col.M }, Ms: { ...col.Ms }, V: col.V };
+        col.plate = pl.mode;
+        const M = { A: 0, B: 0 }, modelOf = { A: col.modelOf.A, B: col.modelOf.B };
+        let V = 0, mv = col.govModelV;
+        for (const [mdl, f] of Object.entries(q.by)) {
+            for (const v of [sg * f.Mmax, sg * f.Mmin]) {
+                if (!isFinite(v) || Math.abs(v) < 1e-9) continue;
+                const fc = tensionFace(id, v);
+                if (Math.abs(v) > Math.abs(M[fc])) { M[fc] = v; modelOf[fc] = mdl; }
+            }
+            if (f.Vv > V) { V = f.Vv; mv = mdl; }
+        }
+        col.M = M; col.modelOf = modelOf;
+        col.govModel = Math.abs(M.A) >= Math.abs(M.B) ? modelOf.A : modelOf.B;
+        col.V = (col.frame.V < 0 ? -1 : 1) * V; col.govModelV = mv;
+        if (q.svc) {
+            const Ms = { A: 0, B: 0 };
+            for (const v of [sg * q.svc.Mmax, sg * q.svc.Mmin]) {
+                if (!isFinite(v) || Math.abs(v) < 1e-9) continue;
+                const fc = tensionFace(id, v);
+                if (Math.abs(v) > Math.abs(Ms[fc])) Ms[fc] = v;
+            }
+            col.Ms = Ms;
+        }
+    });
+}
+
 export function designForces(p, c, k = 0) {
     const r = analyze(p, c, k);
     const sc = getSecCheck(c);
@@ -127,6 +194,7 @@ export function designForces(p, c, k = 0) {
     });
     const svc = r.combos.some(x => x.kind === 'service') ? ['service'] : ['factored'];
     const svc5 = r.combos.some(x => x.kind === 'serviceV') ? ['serviceV'] : null;   // 한계상태: 사용한계상태Ⅴ
+    const plate = plateApplied(p, c, k);
     for (const id of ids) {
         const info = groupInfo(r, id);
         const custom = sc.custom && sc.custom[k] && sc.custom[k][id];
@@ -176,7 +244,8 @@ export function designForces(p, c, k = 0) {
                 V: gV ? gV.V : 0, NV: gV ? gV.N : 0, combV: gV ? gV.at : '', govModelV: gV ? gV.model : '-',
             };
         });
+        if (plate) applyPlate(plate, id, cols, r, svc);
         groups.push({ id, label: info.label, faces: info.faces, isSlab: info.isSlab, t: info.g ? info.g.t : 0, L: info.g ? info.g.L : 0, cols });
     }
-    return { r, groups, sc, design: getDesign(p) };
+    return { r, groups, sc, design: getDesign(p), plate: plate ? { mode: plate.mode, name: plate.name } : null };
 }

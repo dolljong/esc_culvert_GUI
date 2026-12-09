@@ -270,6 +270,57 @@ export function parseAnl(text) {
  * 요소 결과값. mode: 'center' | 'avg' (각 절점 평균값) | 'max' (절대 최대)
  * plate: buildPlateMesh 의 plate (절점 id 매칭용), nodeAvg: nodeAverages() 결과 (avg 모드)
  */
+// ── 3D Plate 결과 → 단면검토 (P4-1) ──────────────────────────────────
+// 읽은 .anl 은 파일로 저장하지 않고 메모리에 둔다 (암거·검토단면별). 단면검토에 쓰려면 c.plate3d.apply 를 Center/평균/최대 로.
+
+export const PLATE_APPLY = ['사용 안 함', 'Center', '평균', '최대'];
+const APPLIED = new Map();   // `${ci}|${k}` → { res, mesh, name }
+export function setPlateResult(ci, k, data) { if (data) APPLIED.set(`${ci}|${k}`, data); else APPLIED.delete(`${ci}|${k}`); }
+export function getPlateResult(ci, k) { return APPLIED.get(`${ci}|${k}`) || null; }
+
+/** 결과에 들어 있는 포락 하중 이름 (ENVULT, ENVULT(max) … 모두) — kinds 와 겹치는 포락만 */
+export function envelopeLoads(res, kinds) {
+    const names = ENVELOPES.filter(e => e.kinds.some(k => kinds.includes(k))).map(e => e.name.toUpperCase());
+    return (res.loads || []).filter(l => names.some(n => String(l).toUpperCase().startsWith(n)));
+}
+
+/**
+ * 부재군 gid 의 축방향 위치 s (m, 부재군 시점에서) 단면력 — 블록 길이방향으로 Center / 평균 / 최대.
+ * 판 국부 x = 부재축이므로 Mxx = 2D 해석의 휨모멘트, Vxx = 전단력, Fxx = 축력 (부호는 판 국부축 기준).
+ * 반환: { Mmax, Mmin, V (절대값 최대), N (|M| 최대일 때 Fxx), n (쓴 요소 수) } | null
+ */
+export function plateSectionForces(res, mesh, gid, s, loads, mode = 'Center') {
+    const g = (mesh.groupDefs || []).find(q => q.id === gid);
+    if (!g || !res || !loads || !loads.length) return null;
+    const sp = g.kind === 'slab' ? s : g.y0 + s;
+    const ids = mesh.groups[gid] || [];
+    const els = ids.map(id => mesh.plates[id - 1]).filter(e => e && sp >= e.s0 - 1e-6 && sp <= e.s1 + 1e-6);
+    if (!els.length) return null;
+    const ys = mesh.ys, yMid = (ys[0] + ys[ys.length - 1]) / 2;
+    const pick = mode === 'Center' ? els.filter(e => yMid >= e.y0 - 1e-6 && yMid <= e.y1 + 1e-6) : els;
+    let Mmax = -Infinity, Mmin = Infinity, V = 0, N = 0, n = 0;
+    for (const ld of loads) {
+        const vals = { Mxx: [], Vxx: [], Fxx: [] }, w = [];
+        for (const e of pick) {
+            const lr = res.elems.get(e.id) && res.elems.get(e.id)[ld];
+            if (!lr || !lr.cent) continue;
+            for (const k of Object.keys(vals)) vals[k].push(+lr.cent[k] || 0);
+            w.push(e.y1 - e.y0);
+        }
+        if (!w.length) continue;
+        n = Math.max(n, w.length);
+        const W = w.reduce((a, b) => a + b, 0) || 1;
+        const red = (a) => (mode === '최대' ? a.reduce((x, y) => (Math.abs(y) > Math.abs(x) ? y : x), a[0]) : a.reduce((x, y, i) => x + y * w[i], 0) / W);
+        const m = mode === '최대' ? [Math.max(...vals.Mxx), Math.min(...vals.Mxx)] : [red(vals.Mxx), red(vals.Mxx)];
+        const nn = red(vals.Fxx);
+        if (m[0] > Mmax) { Mmax = m[0]; if (Math.abs(m[0]) >= Math.abs(Mmin === Infinity ? 0 : Mmin)) N = nn; }
+        if (m[1] < Mmin) { Mmin = m[1]; if (Math.abs(m[1]) > Math.abs(Mmax)) N = nn; }
+        V = Math.max(V, Math.abs(red(vals.Vxx)));
+    }
+    if (!n) return null;
+    return { Mmax, Mmin, V, N, n };
+}
+
 export function plateValue(res, elem, load, comp, mode = 'center', plate = null, nodeAvg = null) {
     const er = res && res.elems.get(elem);
     const lr = er && er[load];

@@ -13,7 +13,7 @@ import { sectionKind, blocks } from '../core/model.js';
 import { getDesign } from '../calc/design.js';
 import { COMBO_KINDS, kindMeta } from '../calc/combos.js';
 import { projector, loadResultant } from '../calc/plateMesh.js';
-import { plateModel, mctText, parseAnl, plateValue, nodeAverages, summarize, ENVELOPES } from '../calc/plateMct.js';
+import { plateModel, mctText, parseAnl, plateValue, nodeAverages, summarize, ENVELOPES, PLATE_APPLY, setPlateResult } from '../calc/plateMct.js';
 
 const PLATE_RES = [['Fxx', 'Fyy', 'Fxy', 'FMax', 'FMin', 'Vxx'], ['Mxx', 'Myy', 'Mxy', 'MMax', 'MMin', 'Vyy']];
 const FRAME_RES = [['Shear 2-2', 'Moment 2-2', 'Axial Force'], ['Shear 3-3', 'Moment 3-3', 'Axial Tortion']];
@@ -80,6 +80,11 @@ export default {
         RES_MODES.forEach(m => { const op = h('option', { value: m.value }, m.label); if (m.value === o.resMode) op.selected = true; s.appendChild(op); });
         s.addEventListener('change', () => setO(ctx, 'resMode', s.value));
         el.appendChild(h('label', {}, ['3D Plate 해석결과값 ', s]));
+        // 단면검토 적용 (P4-1): 읽은 .anl 의 Mxx·Vxx 를 단면 검토·계산서의 설계 단면력으로 (블록 길이방향 Center / 평균 / 최대)
+        const a = h('select', { title: '읽은 MIDAS 결과(.anl)의 판 단면력을 단면 검토의 설계 단면력으로 씁니다. 블록 길이방향으로 Center(중앙 요소) / 평균 / 최대. 결과 파일은 저장되지 않으므로 프로젝트를 다시 열면 .anl 을 다시 읽어야 합니다.' });
+        PLATE_APPLY.forEach(m => { const op = h('option', { value: m }, m); if (m === (o.apply || PLATE_APPLY[0])) op.selected = true; a.appendChild(op); });
+        a.addEventListener('change', () => setO(ctx, 'apply', a.value));
+        el.appendChild(h('label', {}, [' 단면검토 적용 ', a]));
     },
 
     render(el, ctx) {
@@ -308,6 +313,7 @@ function readAnl(ctx) {
             if (!res.count) { alertBox('판(PLATE) 부재력 결과를 찾지 못했습니다.\nMIDAS Text Output 에서 Plate / Force per unit length (L) 를 선택했는지 확인하십시오.'); return; }
             const M = modelSafe(ctx);
             RESULTS.set(`${ctx.ci}|${ctx.bi | 0}`, { name: f.name, res, signature: M ? M.mesh.signature : '' });
+            if (M) setPlateResult(ctx.ci, M.checkIndex, { res, mesh: M.mesh, name: f.name });   // 단면검토 적용 (P4-1)
             const keys = new Set(M ? M.cases.map(x => x.key) : []);
             const first = res.loads.find(l => !keys.has(l) && /^ENV/i.test(l)) || res.loads[0];
             store.transact(() => { setO(ctx, 'loadType', keys.has(first) ? 'STATIC' : 'COMBO'); setO(ctx, 'sel', first); setO(ctx, 'showLoad', false); });
