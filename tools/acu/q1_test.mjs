@@ -156,7 +156,7 @@ if (P.culverts.length === 4) {
     const bytes = Q.quantityToXlsx(r, {});
     const xml = Q.quantityToExcelXml(r, {});
     const txt = Buffer.from(bytes).toString('latin1');
-    const nSheet = (txt.match(/xl\/worksheets\/sheet\d+\.xml/g) || []).length / 2;   // 로컬 헤더 + 중앙 디렉터리
+    const nSheet = (txt.match(/<sheet name=/g) || []).length;
     const nF = (txt.match(/<f>/g) || []).length, nFx = (xml.match(/ss:Formula=/g) || []).length;
     chk(bytes[0] === 0x50 && bytes[1] === 0x4b && nSheet === r.sheets.length && nF === nFx && nF > 0, `수량 xlsx: 시트 ${nSheet}, 수식 ${nF} (.xls ${nFx})`);
 }
