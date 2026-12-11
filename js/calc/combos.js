@@ -265,9 +265,13 @@ export function combos(p, c, checkIndex = 0) {
                 if (sel.some(cs => cs.ecc && cs.alt && cs.alt.group === 'live')) use = use.filter(cs => cs.key !== 'LIVEFU');
             }
             const fixed = use.filter(cs => !cs.alt);
+            // 같은 그룹·같은 방향(opt) 케이스는 한 조합에 함께 (예: 지진 EQL + 사용자 지진하중 L)
             const groups = {};
-            for (const cs of use.filter(cs => cs.alt)) (groups[cs.alt.group] = groups[cs.alt.group] || []).push(cs);
-            const variants = cartesian(Object.values(groups).map(arr => arr.map(x => [x])));
+            for (const cs of use.filter(cs => cs.alt)) {
+                const g = (groups[cs.alt.group] = groups[cs.alt.group] || {});
+                (g[cs.alt.opt] = g[cs.alt.opt] || []).push(cs);
+            }
+            const variants = cartesian(Object.values(groups).map(m => Object.values(m)));
             for (const v of variants) {
                 const factors = {};
                 // 붕괴방지 + 응답수정계수 R = 3.0 적용 선택시 지진하중 계수 ÷ R

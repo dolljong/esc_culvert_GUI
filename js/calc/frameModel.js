@@ -184,7 +184,7 @@ export function toSolverLoad(model, lc) {
         } else if (it.kind === 'point') {
             const loc = locate(model, it.target, it.pos);
             const [d, v] = dirOf(it.target, it.dir, it.P);
-            load.point.push({ member: loc.m, P: v, pos: loc.x, dir: d });
+            load.point.push({ member: loc.m, P: v, pos: loc.x, dir: d, m: +it.M || 0 });   // M: 집중 모멘트 (반시계 +)
         }
     }
     if (lc.temp) {

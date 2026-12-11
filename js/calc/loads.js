@@ -34,7 +34,8 @@
 // 데이터 c.loadDef (화면 loadDef 소유):
 //   { condUser, cond: {k: {groundEl, gwlEl, topEl, surOn, sur}},
 //     temp: { on, dT, gradOn, grad, shrinkOn, shrink, shrinkBottom, tempBottom },
-//     itemOver: {key: 'Hv'}, over: {key: items[]}, user: [{key, name, cat, item, items[]}] }
+//     itemOver: {key: 'Hv'}, over: {key: items[]}, user: [{key, name, cat, item, alt?, items[]}] }
+//   점하중 item 에 M (kN·m, 반시계 +) 을 주면 그 위치에 집중 모멘트도 준다.
 
 import { getDesign, isLsd, culvertK, K0, KaRankine, KaeMO, seisFor, DB_WHEEL, SITE_FA, SITE_FV, kdsAmp, kdsSiteOf } from './design.js';
 import { checkCondition, frameModel, haunchArea } from './loadHelpers.js';
@@ -178,7 +179,8 @@ export function responseDisp(d, cond, kind = 'BOX') {
     const layers = (bo.layers || []).length ? bo.layers : [{ soil: '사질토', N: 15, gamma: 19, dH: H }];
     const nu = +d.env.nuS || 0.4;
     const dyn = !!(d.opt && d.opt.eqKvDyn);
-    const kds = isLsd(d);   // 한계상태설계법 → KDS 17 10 00 (2018) 지진계수·설계응답스펙트럼
+    // 한계상태설계법 → KDS 17 10 00 (2018) 지진계수·설계응답스펙트럼. 강도설계법도 선택사항 eqKds 로 같은 방식 (당진 수문#2 계산서)
+    const kds = isLsd(d) || !!(d.opt && d.opt.eqKds);
     const vsRatio = dyn ? (+d.opt.eqVsRatio > 0 ? +d.opt.eqVsRatio : 0.5) : 1;
     const alphaE = dyn ? (+d.opt.alphaSeis || 2) : 1;
     let z = 0, sumT = 0, sumG = 0;
@@ -257,15 +259,18 @@ function responseDispKds(d, s, cu, H, nu, dyn, vsRatio, out, at, Tg0, Tg, lines)
     const S = s.A;
     const cls = cu.siteKds || 'S4';
     const { Fa, Fv } = kdsAmp(cls, S);
-    const Ts = Fv / (2.5 * Fa), To = 0.2 * Ts, TL = 3.0;
+    let SDS = 2.5 * Fa * S, SD1 = Fv * S;
+    let Ts = Fv / (2.5 * Fa), To = 0.2 * Ts;
+    // S1 (암반): 기반암 표준설계응답스펙트럼 — 평탄부 2.8S, To 0.06 s, Ts 0.3 s, 하강부 0.84S/T (KDS 17 10 00 4.2.1, 당진 수문#2 계산서)
+    if (cls === 'S1') { SDS = 2.8 * S; SD1 = 0.84 * S; Ts = 0.3; To = 0.06; }
+    const TL = 3.0;
     const xi = s.perf === '기능수행' ? 10 : 20;
     const CdL = Math.pow(6.42 / (1.42 + xi), 0.48);
     const Cd = Tg >= To ? CdL : 1 + (CdL - 1) * Tg / To;
-    const SDS = 2.5 * Fa * S, SD1 = Fv * S;
     let SaG, saTxt;
     if (Tg < To) { SaG = SDS * (0.4 + 0.6 * Tg / To); saTxt = `T < To : Sa = 2.5·Fa·S·(0.4 + 0.6T/To) × Cd × g`; }
-    else if (Tg <= Ts) { SaG = SDS; saTxt = `To ≤ T ≤ Ts : Sa = 2.5 × Fa × S × Cd × g = 2.5 × ${f3(Fa)} × ${f3(S)} × ${f3(Cd)} × ${G_ACC}`; }
-    else if (Tg <= TL) { SaG = SD1 / Tg; saTxt = `Ts ≤ T < TL : Sa = Fv × S / T × Cd × g = ${f3(Fv)} × ${f3(S)} / ${f3(Tg)} × ${f3(Cd)} × ${G_ACC}`; }
+    else if (Tg <= Ts) { SaG = SDS; saTxt = cls === 'S1' ? `To ≤ T ≤ Ts : Sa = 2.8 × S × Cd × g` : `To ≤ T ≤ Ts : Sa = 2.5 × Fa × S × Cd × g = 2.5 × ${f3(Fa)} × ${f3(S)} × ${f3(Cd)} × ${G_ACC}`; }
+    else if (Tg <= TL) { SaG = SD1 / Tg; saTxt = cls === 'S1' ? `Ts ≤ T < TL : Sa = 0.84 / T × S × Cd × g = 0.84 / ${f3(Tg)} × ${f3(S)} × ${f3(Cd)} × ${G_ACC}` : `Ts ≤ T < TL : Sa = Fv × S / T × Cd × g = ${f3(Fv)} × ${f3(S)} / ${f3(Tg)} × ${f3(Cd)} × ${G_ACC}`; }
     else { SaG = SD1 * TL / (Tg * Tg); saTxt = `T ≥ TL : Sa = Fv × S × TL / T² × Cd × g`; }
     const Sa = SaG * Cd * G_ACC;
     const Sv = Sa * Tg / (2 * Math.PI);
@@ -279,7 +284,8 @@ function responseDispKds(d, s, cu, H, nu, dyn, vsRatio, out, at, Tg0, Tg, lines)
     for (const L of out) lines.push(`    ${L.name} : Hi = ${f3(L.h)} m, Vsi = ${L.Vs.toFixed(1)} m/s → 4 × ${f3(L.h)} / ${L.Vs.toFixed(1)} = ${f3(L.Tgi)} s`);
     lines.push(`  TG' = ${f3(Tg0)} s, T = ${s.tgFactor} × TG' = ${f3(Tg)} s`);
     lines.push(`3) 지진계수 (KDS 17 10 00) : S = Z × I = ${f3(s.zoneFactor)} × ${f3(s.riskFactor)} = ${f3(S)}, 기반면 지반종류 ${cls} → Fa = ${f3(Fa)}, Fv = ${f3(Fv)}`);
-    lines.push(`  통제주기 Ts = Fv / (2.5 × Fa) = ${f3(Fv)} / (2.5 × ${f3(Fa)}) = ${f3(Ts)} s, To = 0.2 × Ts = ${f3(To)} s, TL = ${TL.toFixed(1)} s`);
+    lines.push(cls === 'S1' ? `  기반암 표준설계응답스펙트럼 : Ts = ${f3(Ts)} s, To = ${f3(To)} s, TL = ${TL.toFixed(1)} s`
+        : `  통제주기 Ts = Fv / (2.5 × Fa) = ${f3(Fv)} / (2.5 × ${f3(Fa)}) = ${f3(Ts)} s, To = 0.2 × Ts = ${f3(To)} s, TL = ${TL.toFixed(1)} s`);
     lines.push(`  감쇠율 보정계수 (ξ = ${xi}%) : Cd = (6.42 / (1.42 + ${xi}))^0.48 = ${f3(CdL)}${Tg < To ? ` → T < To 직선보간 ${f3(Cd)}` : ''}`);
     lines.push(`4) 가속도 응답스펙트럼 : ${saTxt} = ${f3(Sa)} m/s²`);
     lines.push(`5) 속도 응답스펙트럼 : Sv = T / 2π × Sa = ${f3(Tg)} / 2π × ${f3(Sa)} = ${f3(Sv)} m/s`);
@@ -638,12 +644,15 @@ export function loadCases(p, c, checkIndex = 0) {
                     items.push(...wallItems(w.id, w.L, fn, Array.from({ length: nSeg - 1 }, (_, k) => w.L * (k + 1) / nSeg), 'x'));
                 }
                 if (rd.kds && hasTop) {
-                    // 상부슬래브 지반변위 하중 Po = Ksb × (U(zU) − U(zB)), Ksb = Kv/3, Kv = 1/0.3·α·Ed·(Bv/0.3)^(-3/4), Bv = √(B×B)
-                    const Bv = Math.max(0.3, Bo), Lt = rd.at(zT);
+                    // 상부슬래브 지반변위 하중 Po = Ksb × (U(zU) − U(zB)), Ksb = Kv/3, Kv = 1/0.3·α·Ed·(Bv/0.3)^(-3/4)
+                    // Bv = √(B × min(B, L)), L = 블록 길이 (ACulvert: 수로암거 L ≥ B → √(B·B), 당진 수문#2 B 17.5·L 10 → 13.23)
+                    const jL = c.joints && c.joints[cond.bi + 1] ? +c.joints[cond.bi + 1].dist : 0;
+                    const Lb = jL > 0 ? Math.min(Bo, jL) : Bo;
+                    const Bv = Math.max(0.3, Math.sqrt(Bo * Lb)), Lt = rd.at(zT);
                     const kv = 1 / 0.3 * rd.alphaE * Lt.Ed * Math.pow(Bv / 0.3, -0.75), ksb = kv / 3;
                     const Po = ksb * (rd.u(zT) - uB);
                     items.push({ target: 'top', kind: 'dist', w1: +(sg * Po).toFixed(4), w2: +(sg * Po).toFixed(4), dir: 'x' });
-                    text.push(`6-1) 상부슬래브 지반반력계수 : Bv = √(B × B) = ${f3(Bv)} m, Kv = 1/0.3 × ${rd.alphaE} × ${Lt.Ed.toFixed(1)} × (${f3(Bv)}/0.3)^(-3/4) = ${kv.toFixed(2)} kN/m³, Ksb = Kv/3 = ${ksb.toFixed(2)} kN/m³`);
+                    text.push(`6-1) 상부슬래브 지반반력계수 : Bv = √(B × ${Lb < Bo ? 'L' : 'B'}) = √(${f3(Bo)} × ${f3(Lb)}) = ${f3(Bv)} m, Kv = 1/0.3 × ${rd.alphaE} × ${Lt.Ed.toFixed(1)} × (${f3(Bv)}/0.3)^(-3/4) = ${kv.toFixed(2)} kN/m³, Ksb = Kv/3 = ${ksb.toFixed(2)} kN/m³`);
                     text.push(`  상부슬래브 지반변위 하중 Po = Ksb × (U(zU) − U(zB)) = ${ksb.toFixed(2)} × (${rd.u(zT).toFixed(6)} − ${uB.toFixed(6)}) = ${f3(Po)} kN/m²`);
                 }
                 text.push(`7) 지반변위 : U(z) = 2/π² × Sv × TG × cos(πz / 2H), 상부슬래브 심도 zU = ${f3(zT)} m, 하부슬래브 심도 zB = ${f3(zB)} m`);
@@ -736,7 +745,9 @@ export function loadCases(p, c, checkIndex = 0) {
     // ── 사용자 하중 / 덮어쓰기 ──
     for (const u of ld.user || []) {
         if (!u || !u.key) continue;
-        add({ key: u.key, name: u.name || u.key, cat: u.cat || '사용자하중', item: u.item || 'D', items: (u.items || []).map(x => ({ ...x })), text: ['사용자 정의 하중'], user: true });
+        // alt: 지진 방향별 사용자 하중 ({group:'eq', opt:'L'|'R'}) — 같은 방향의 자동 지진하중과만 조합된다
+        const alt = u.alt && u.alt.group && u.alt.opt ? { group: u.alt.group, opt: u.alt.opt } : null;
+        add({ key: u.key, name: u.name || u.key, cat: u.cat || '사용자하중', item: u.item || 'D', alt, items: (u.items || []).map(x => ({ ...x })), text: ['사용자 정의 하중'], user: true });
     }
     // 설계항목: 한계상태설계법은 DC/DW/EH/EV/LL/WA/TU/EQ 로. 덮어쓰기는 현재 설계법의 항목 기호일 때만
     const validItems = new Set(lsd ? LSD_ITEM_CODES : STR_ITEM_CODES);

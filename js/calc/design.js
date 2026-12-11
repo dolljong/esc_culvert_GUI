@@ -168,6 +168,7 @@ export const DEFAULT_DESIGN = {
         eqTsBranch: false,                  // 설계응답스펙트럼 To/Ts 구간 적용 (Ca = Fa·A, Cv = Fv·A)
         eqInertia: 'a(z)/g',                // 구체 관성력 : 'a(z)/g' | 'KH(1−0.015z)'
         eqKvDyn: false, eqVsRatio: 0.5,     // 지진시 Kv 를 동적 Ed (Vs = 비율 × Vo) 로
+        eqKds: false,                       // 강도설계법에서도 KDS 17 10 00 응답변위법 (S = Z·I, 기반면 지반종류 siteKds, Cd, Cu 관성력)
         eqShearSpring: false, eqLambda: 1 / 3,   // 상부슬래브·측벽 전단스프링 Ks = λ·K
         eqTopSpring: false,                 // 상부슬래브 연직 지반스프링 (전주면 스프링, ACulvert 지진시)
         edgeLoad: true,                     // 벽 중심선 바깥 슬래브 하중을 절점하중으로 (ACulvert: 무시)

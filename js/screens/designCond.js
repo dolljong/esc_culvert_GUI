@@ -173,7 +173,7 @@ function condRows(ctx) {
         { g: '암거', a: '뒷채움재', b: '내부마찰각 Φ', cell: N('culvert.phiBack', { dec: 1 }), unit: '°' },
         { g: '암거', a: '<기타>', b: '적용토압', cell: S('culvert.earthP', EARTH_P), hint: k.label },
         { g: '암거', a: '<기타>', b: '토압계수 K', cell: d.culvert.earthP === '사용자입력' ? N('culvert.Kuser', { dec: 3 }) : lbl(+k.K.toFixed(3), { dec: 3, cls: 'ro' }), hint: `K0 = ${k.K0.toFixed(3)}, Ka = ${k.Ka.toFixed(3)}` },
-        d.env.method === '한계상태설계법'
+        d.env.method === '한계상태설계법' || d.opt.eqKds
             ? { g: '암거', a: '내진조건', b: '기반면 지반종류 (KDS 17 10 00)', cell: S('culvert.siteKds', ['S1', 'S2', 'S3', 'S4', 'S5', 'S6']), hint: 'S1 암반 · S2/S3 얕은(≤20 m) 단단/연약 · S4/S5 깊은 단단/연약 · S6 부지 특성평가. 지표면 지반종류는 주상도 토층평균 Vs 로 자동' }
             : { g: '암거', a: '내진조건', b: '지반종류', cell: btn(`${site ? site.code + ' : ' + site.name : d.culvert.site} ...`, () => sitePopup()), hint: '지반 종류를 선택합니다 (Sa ~ Sf)' },
         { g: '암거', a: '내진조건', b: '계획고에서 기반암까지 깊이', cell: N('culvert.bedrock', { dec: 3 }), unit: 'm', hint: '응답변위법의 기반면 깊이 H' },
@@ -264,6 +264,7 @@ function optRows(ctx) {
         { g: '전단검토시', a: '거더검토시 단면력산정', b: '전단력 (n·wL/2)', cell: S(o('girderV'), [1.0, 1.15, 1.2]) },
         { g: '내진해석시', a: '말뚝기초 Mode 선택(NLLink) — 말뚝은 선형 스프링으로 모델링하여 계산에 쓰지 않음', cell: S(o('pileMode'), ['COMB', 'HISTORY']) },
         { g: '내진해석시', a: '붕괴방지 해석시 응답수정계수 R(3.0) 적용', cell: B(o('applyR')) },
+        { g: '내진해석시', a: 'KDS 17 10 00 응답변위법 (강도설계법)', cell: B(o('eqKds')), hint: '한계상태설계법과 같은 지진계수·설계응답스펙트럼 (S = Z·I, 기반면 지반종류, Cd = (6.42/(1.42+ξ))^0.48, 관성력 KH·Cu). 기반면 S1 은 암반 표준스펙트럼' },
         { g: '내진해석시', a: '감쇠율 보정계수 Cd 적용', cell: B(o('eqCd')), hint: 'Cd = 1.5/(40h+1) + 0.5 (응답변위법 Sa 에 곱함)' },
         { g: '내진해석시', a: '감쇠율 h', cell: d.opt.eqCd ? N(o('eqDampH'), { dec: 3 }) : dash(), hint: '붕괴방지 0.2' },
         { g: '내진해석시', a: '설계응답스펙트럼 To/Ts 구간 적용', cell: B(o('eqTsBranch')), hint: 'Ca = Fa·A, Cv = Fv·A, Ts = Cv/(2.5Ca)' },
@@ -271,7 +272,7 @@ function optRows(ctx) {
         { g: '내진해석시', a: '지진시 지반반력계수 동적 Ed 사용', cell: B(o('eqKvDyn')), hint: 'Ed = 2(1+ν)·γ/g·(비율·Vo)²' },
         { g: '내진해석시', a: '전단파속도 비율 (Vs/Vo)', cell: d.opt.eqKvDyn ? N(o('eqVsRatio'), { dec: 2 }) : dash(), hint: '붕괴방지수준 0.5' },
         { g: '내진해석시', a: '전단 지반스프링 (Ks = λK) 적용', cell: B(o('eqShearSpring')), hint: '상부슬래브 Ksb, 측벽 Kss, 하부슬래브 수평' },
-        { g: '내진해석시', a: '상부슬래브 연직 지반스프링 적용', cell: B(o('eqTopSpring')), hint: '응답변위법 해석 모델의 상부슬래브 절점에 연직 Kv (ACulvert 지진시 모델은 전 주면 스프링)' },
+        { g: '내진해석시', a: '상부슬래브 연직 지반스프링 적용', cell: B(o('eqTopSpring')), hint: '응답변위법 해석 모델의 상부슬래브 절점에 연직 Kv (ACulvert 지진시 모델은 전 주면 스프링). 토피가 0 이하(상부슬래브가 지표 위)이면 두지 않음' },
         { g: '내진해석시', a: '전단스프링 비율 λ', cell: d.opt.eqShearSpring ? N(o('eqLambda'), { dec: 3 }) : dash() },
         { g: '내진해석시', a: '지진하중 재하방향', cell: S(o('eqDir'), ['좌측에서 우측으로 재하', '우측에서 좌측으로 재하', '양쪽에서 재하']) },
         { g: '철도', a: '철도상재하중시 가상토압계수 0.4 적용', cell: B(o('railK04')) },
