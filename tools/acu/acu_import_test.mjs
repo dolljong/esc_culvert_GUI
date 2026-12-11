@@ -21,7 +21,9 @@ const cases = [
     { f: B3, H: 3000, UT: 300, LT: 350, len: [12.549], ang: [84.468, 84.468], hn: 200, fck: 27, fy: 500, method: '강도설계법', cv: [1520, 815, false], soil: [20, 10, 30], w: [24.5, 21.5, 22.5, 10] },
     { f: 'aculvert/항양-창녕 9공구 수로암거 설계자료/03 지방도 907호선 STA.1+000/지방도 907호선 STA.1+000_암거구조계산.acu', cv: [690, 510, true, -1000], soil: [19, 10, 30] },
     // 상부슬래브 500 ≠ 벽 400 (단면 [1] = UT), 3련 헌치 300×300 ×12, 재료 fck 35 / fy 500 / 전단 400, 토피 −0.4 m (상면이 지반 위), GL −1.0
-    { f: `${DJ}/02 수문2/Box2M 0901.acu`, H: 6000, UT: 500, LT: 500, WL: 400, B: [5300, 5300, 5300], C: [400, 400], len: [10], ang: [90, 90], hn: 300, hAll: [3, 300], fck: 35, fy: 500, fvy: 400, method: '강도설계법', cv: [-400, -400, true, -1000], soil: [19, 10, 30], w: [24.5, 21, 23, 10], site: 'S1' },
+    { f: `${DJ}/02 수문2/Box2M 0901.acu`, H: 6000, UT: 500, LT: 500, WL: 400, B: [5300, 5300, 5300], C: [400, 400], len: [10], ang: [90, 90], hn: 300, hAll: [3, 300], fck: 35, fy: 500, fvy: 400, method: '강도설계법', cv: [-400, -400, true, -1000], soil: [19, 10, 30], w: [24.5, 21, 23, 10], site: 'S1',
+      // 주철근 (계산서 S22-8.0EA·S19): [부재, 면, 위치 비율(슬래브 1경간 기준), As mm²/m], 피복 dc, ctc
+      rb: { ctc: 250, cover: { top: { U: 70, L: 50 }, bottom: { U: 70, L: 50 }, left: { O: 40 } }, as: [['top', 'U', 0, 3096.8], ['top', 'L', 0.5, 3096.8], ['bottom', 'U', 0.5, 3096.8], ['bottom', 'L', 0, 3096.8], ['left', 'I', 0.5, 2292], ['left', 'O', 0, 3096.8], ['left', 'I', 0, 1146]] } },
     // 2련 헌치 200×200 ×8 (기록 쌍의 뒤쪽이 사용) — 단면 H 는 계산서(2.0)와 다른 이전 파일이라 재료·헌치·흙만 본다
     { f: `${DJ}/01 유출입관로/유출입관로(0812).acu`, hAll: [2, 200], fck: 35, fy: 400, soil: [19, 10, 30], site: 'S1' },
 ];
@@ -64,6 +66,22 @@ for (const t of cases) {
         if (sh.length !== n || sh.some(h => ['UL', 'UR', 'LL', 'LR'].some(k => !h[k].use || h[k].S2 !== v || h[k].W2 !== v))) errs.push('단면 헌치 반영');
     }
     if (t.fvy != null && r.fvy !== t.fvy) errs.push(`전단철근 fy ${r.fvy}`);
+    // 주철근 (3752 위치별 지름·개수·dc → 2Cycle 배근)
+    if (t.rb) {
+        globalThis.localStorage = globalThis.localStorage || { getItem: () => null, setItem() {}, removeItem() {} };
+        const RB = await import(pathToFileURL(path.join(root, 'js/calc/rebar.js')).href);
+        const st = c.rebar && c.rebar.settings && c.rebar.settings[0];
+        if (!st || st.ctc !== t.rb.ctc || st.cycle !== '2Cycle') errs.push(`배근설정 ${st && st.cycle}/${st && st.ctc}`);
+        for (const [m, fs] of Object.entries(t.rb.cover)) for (const [f, v] of Object.entries(fs)) if (!st || st.cover[m][f][0] !== v) errs.push(`피복 ${m}.${f} ${st && st.cover[m][f]}`);
+        const lay = RB.mainBarLayout(project, c, 0);
+        const g = lay.g;
+        for (const [m, f, x, As] of t.rb.as) {
+            const sp = RB.spansOf(g, m)[0];
+            const sv = m === 'top' || m === 'bottom' ? sp.s0 + (sp.s1 - sp.s0) * x : RB.faceRefSpan(g, m) * x;
+            const got = RB.steelAt(lay, m, f, sv).As;
+            if (Math.abs(got - As) > 1) errs.push(`As ${m}.${f}@${x} ${got.toFixed(1)}`);
+        }
+    }
     if (t.WL != null && (r.WL !== t.WL || r.WR !== t.WL)) errs.push(`벽 ${r.WL}/${r.WR}`);
     if (t.B && (r.B.join() !== t.B.join() || r.C.join() !== t.C.join())) errs.push(`련 ${r.B}/${r.C}`);
     if (t.H == null) {

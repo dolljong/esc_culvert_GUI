@@ -29,7 +29,7 @@
 //       (1072 부체#3 류는 구조계산 1520 / 부력 815 처럼 다르다. 부력검토 지하수위 위치는 모름 → 구조계산 값을 같이 쓴다)
 //       (토피 1.5/3.0/10.6/13.5 m, STA577 지하수 GL −1.0 m, 1072 샘플 0.633 m — 계산서와 일치)
 //   설계법: 3344 스트림에 '극한한계상태Ⅰ' 하중계수표가 있으면 한계상태설계법
-// 그 밖의 입력(포장 두께, 지진, 배근, 날개벽, 접속슬래브 형상 등)은 아직 위치를 모른다 → 기본값을 쓰고 경고로 알린다.
+// 그 밖의 입력(포장 두께, 지진, 배력철근, 날개벽, 접속슬래브 형상 등)은 아직 위치를 모른다 → 기본값을 쓰고 경고로 알린다.
 
 import { createProject, defaultCulvert, defaultBoxSection, defaultHaunch } from '../core/model.js';
 import { DEFAULT_DESIGN, SITE_CLASSES } from './design.js';
@@ -37,6 +37,7 @@ import { defaultChecks } from './loadHelpers.js';
 import { defaultGround } from './ground.js';
 import { sectionGeom } from './sectionGeom.js';
 import { defaultWingPos, WING_KEYS } from './wingGeom.js';
+import { defaultMainFace, spansOf, faceRefSpan, mainMembers, defaultSettings } from './rebar.js';
 
 const MAGIC = 'HangilIT ACulvert';
 
@@ -209,6 +210,42 @@ function parseHaunch(d, dv, f64, p, n) {
     return out;
 }
 
+// ── 검토 위치별 주철근 (3752 이후) ─────────────────────────────────────
+// 위치 기록 표지: double 0.3 + [01 44] 다음 CString 이름 (빈 이름 = 미사용). 기록 앞 −0x28 int = 그룹 첫 기록이면 그룹 기록 수 N.
+// 이름 끝(p) 기준: +0x78 폭 b, +0x80 두께 h, +0x118 [면1: dc, 지름, 개수, 지름2, 개수2], +0x140 [면2: 같은 형식] (double, mm·EA/m)
+// 면1 = 그 그룹의 인장면. 그룹 순서 (Box2M 0901·Box2 0820·유출입관로 0812 대조):
+//   0 상부 지점부(면1 상면) 1 상부 중앙부(면1 하면) 2 하부 중앙부(면1 상면) 3 하부 지점부(면1 하면) 4·5 중간슬래브
+//   6 좌측벽 내측인장 7 좌측벽 외측인장 8 우측벽 내측인장 9 우측벽 외측인장 (층마다 3칸: 상부·중앙부·하부) … 13 중간벽 (벽마다 2칸)
+//   슬래브는 경간마다 3칸 (좌측·중앙부·우측). (Box2M 계산서 S22-8.0EA·dc 70/50, Box2 측벽 중앙 S19-8.0EA 와 일치)
+const RB_MARK = [0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0xd3, 0x3f, 0x01, 0x44];
+function parseRebar(d, dv) {
+    const f64 = (q) => dv.getFloat64(q, true);
+    const groups = [];
+    let left = 0;
+    for (let q = 0x2c; q + 0x200 < d.length; q++) {
+        if (d[q] !== 0x33 || !bytesAt(d, q, RB_MARK)) continue;
+        const N = dv.getInt32(q - 0x28, true);
+        if (left <= 0) {
+            if (!(N > 0 && N < 100)) continue;
+            groups.push([]); left = N;
+        }
+        const n = d[q + 10];
+        let name = '';
+        try { name = new TextDecoder('euc-kr').decode(d.subarray(q + 11, q + 11 + n)); } catch { name = ''; }
+        const p = q + 11 + n;
+        const face = (o) => {
+            const sets = [[f64(p + o + 8), f64(p + o + 16)], [f64(p + o + 24), f64(p + o + 32)]]
+                .filter(([dia, k]) => dia >= 10 && dia <= 51 && k > 0 && k < 100);
+            return { dc: f64(p + o), sets };
+        };
+        const used = name.length > 0 && dv.getInt32(q - 0x20, true) === 5;
+        groups[groups.length - 1].push({ name, used, h: f64(p + 0x80), f1: face(0x118), f2: face(0x140) });
+        left--;
+        q = p + 0x190;
+    }
+    return groups.length >= 10 ? groups : null;
+}
+
 function findDouble(d, dv, v, from = 0) {
     for (let p = from; p + 8 <= d.length; p++) if (dv.getFloat64(p, true) === v) return p;
     return -1;
@@ -341,10 +378,108 @@ export function parseAcuStream(d, version = null) {
         out.checks.push({ name: nm, cover: c1, coverB: c3, gwOn, gwl: isFinite(gwl) && Math.abs(gwl) < 1e6 ? gwl : -1000 });
     }
     if (!out.checks.length) warnings.push('검토단면의 토피·지하수위를 읽지 못해 지반선에서 자동 계산합니다.');
+    // 주철근 (검토 위치별 지름·개수·dc) — 3752 이후 단면만
+    out.rebar = version != null && version >= 3700 ? parseRebar(d, dv) : null;
     // 설계법
     out.method = hasCString(d, LSD_TAG) ? '한계상태설계법' : '강도설계법';
     if (out.method === '한계상태설계법') warnings.push('원본은 한계상태설계법(KDS 24) 프로젝트라 설계법을 한계상태설계법으로 두었습니다. 노출등급은 EC4 로 두었고(.acu 위치 미확인), 배근·피복은 아직 읽지 않아 기본값입니다. STM 우각부 검토는 아직 ACulvert 와 다릅니다.');
     return out;
+}
+
+/**
+ * 위치별 주철근 → 배근 입력 (c.rebar.settings·main, 모든 블록 같게). 단층 BOX 만.
+ * 기본 개수 n0 (가장 적은 위치의 개수) → ctc = 1000/n0, 2Cycle: 1Cycle 연속 철근 + 2Cycle 조각 (2·n0 인 위치에만 놓음).
+ * 이음·절단 위치는 기본값 (외측면 경간 1/3·2/3, 내측면 헌치 끝) 을 그대로 쓰고 조각마다 지름·배치만 정한다.
+ */
+function applyRebar(c, groups, warnings) {
+    const g = sectionGeom(c, 0);
+    if (g.kind !== 'BOX') { warnings.push('주철근 배근은 단층 BOX 만 가져옵니다 — 기본 배근을 썼습니다.'); return; }
+    if (groups.some(gr => gr.some(r => r.used && /2층/.test(r.name)))) { warnings.push('원본은 2층 박스라 주철근 배근을 가져오지 않았습니다 (기본 배근).'); return; }
+    const pts = {};   // 'member|face' → [{ s, sets, dc, prio }]
+    const put = (member, face, s, f, prio) => {
+        if (!f || !f.sets.length) return;
+        const k = member + '|' + face;
+        const arr = pts[k] || (pts[k] = []);
+        const same = arr.find(x => Math.abs(x.s - s) < 1);
+        if (same) { if (prio > same.prio) Object.assign(same, { sets: f.sets, dc: f.dc, prio }); return; }
+        arr.push({ s, sets: f.sets, dc: f.dc, prio });
+    };
+    const slab = (gi, member, f1) => {
+        const sp = spansOf(g, member), f2 = f1 === 'U' ? 'L' : 'U';
+        (groups[gi] || []).forEach((r, k) => {
+            if (!r.used) return;
+            const i = Math.floor(k / 3), j = k % 3;
+            if (i >= sp.length) return;
+            const sv = j === 0 ? sp[i].s0 : j === 2 ? sp[i].s1 : (sp[i].s0 + sp[i].s1) / 2;
+            put(member, f1, sv, r.f1, 2); put(member, f2, sv, r.f2, 1);
+        });
+    };
+    slab(0, 'top', 'U'); slab(1, 'top', 'L'); slab(2, 'bottom', 'U'); slab(3, 'bottom', 'L');
+    const wall = (gi, member, f1) => {
+        const H = faceRefSpan(g, member), f2 = f1 === 'O' ? 'I' : 'O';
+        const rs = groups[gi] || [];
+        rs.forEach((r, k) => {
+            if (!r.used) return;
+            const sv = rs.length > 1 ? H * k / (rs.length - 1) : H / 2;
+            put(member, f1, sv, r.f1, 2); put(member, f2, sv, r.f2, 1);
+        });
+    };
+    wall(6, 'left', 'I'); wall(7, 'left', 'O'); wall(8, 'right', 'I'); wall(9, 'right', 'O');
+    const mids = mainMembers(g).filter(m => /^mid:/.test(m.key));
+    const gm = groups[13] || [];
+    mids.forEach((m, w) => {
+        const H = faceRefSpan(g, m.key);
+        [gm[2 * w], gm[2 * w + 1]].forEach((r, j) => {
+            if (!r || !r.used) return;
+            put(m.key, 'L', j * H, r.f1, 2); put(m.key, 'R', j * H, r.f2, 2);
+        });
+    });
+    const all = Object.values(pts).flat();
+    if (!all.length) { warnings.push('주철근 배근을 읽지 못해 기본 배근을 썼습니다.'); return; }
+    const tot = (x) => x.sets.reduce((a, [, n]) => a + n, 0);
+    const n0 = Math.min(...all.map(tot));
+    const odd = all.filter(x => Math.abs(tot(x) - n0) > 1e-6 && Math.abs(tot(x) - 2 * n0) > 1e-6);
+    if (odd.length) warnings.push(`주철근 개수가 기본 ${n0}개·${2 * n0}개가 아닌 위치가 ${odd.length}곳 있어 가까운 값으로 두었습니다. 배근 입력에서 확인하세요.`);
+    const dia = (v) => 'D' + Math.round(v);
+    const settings = defaultSettings();
+    settings.cycle = '2Cycle';
+    settings.ctc = +(1000 / n0).toFixed(1);
+    const main = { c1: { straight: { L1: {} } }, c2: { straight: { L1: {} } } };
+    for (const [k, arr] of Object.entries(pts)) {
+        const [member, face] = k.split('|');
+        // 피복 (철근 중심까지): 인장면 기록의 dc
+        const dc = (arr.find(x => x.prio === 2) || arr[0]).dc;
+        if (dc > 0 && dc < 500) {
+            const key = /^mid:/.test(member) ? 'midWall' : member, fk = /^mid:/.test(member) ? 'I' : face;
+            if (!settings.cover[key]) settings.cover[key] = {};
+            if (key !== 'midWall' || face === 'L') settings.cover[key][fk] = [dc, dc + 100, dc + 200];
+        }
+        const piece = (f) => {
+            const cut = []; let acc = 0;
+            for (let j = 0; j < f.n; j++) { acc += +f.D[j] || 0; cut.push(acc); }
+            return (j) => [j === 0 ? -Infinity : cut[j - 1], j === f.n ? Infinity : cut[j]];
+        };
+        const near = (a, b) => {
+            const inn = arr.filter(x => x.s >= a - 1 && x.s <= b + 1);
+            if (inn.length) return inn;
+            const mid = isFinite(a) && isFinite(b) ? (a + b) / 2 : isFinite(a) ? a : b;
+            return [arr.slice().sort((x, y) => Math.abs(x.s - mid) - Math.abs(y.s - mid))[0]];
+        };
+        const f1 = defaultMainFace(g, member, face, 1), r1 = piece(f1);
+        f1.R = f1.R.map((_, j) => dia(Math.max(...near(...r1(j)).map(x => x.sets[0][0]))));
+        const f2 = defaultMainFace(g, member, face, 2), r2 = piece(f2);
+        f2.place = f2.place.map((_, j) => near(...r2(j)).some(x => tot(x) > 1.5 * n0));
+        f2.R = f2.R.map((_, j) => dia(Math.max(...near(...r2(j)).map(x => (x.sets[1] || x.sets[0])[0]))));
+        main.c1.straight.L1[member] = { ...(main.c1.straight.L1[member] || {}), [face]: f1 };
+        main.c2.straight.L1[member] = { ...(main.c2.straight.L1[member] || {}), [face]: f2 };
+    }
+    const nb = (c.joints || []).length - 1 || 1;
+    c.rebar = { ...(c.rebar || {}), settings: {}, main: {} };
+    for (let bi = 0; bi < nb; bi++) {
+        c.rebar.settings[bi] = JSON.parse(JSON.stringify(settings));
+        c.rebar.main[bi] = JSON.parse(JSON.stringify(main));
+    }
+    if (mids.length) warnings.push('중간벽 배근은 기록 두 칸(위·아래로 보고 면1 = 좌측면) 으로 읽었습니다 — 좌·우 다른 배근은 확인하지 못했습니다.');
 }
 
 /** 확인된 입력값 → 새 프로젝트 (나머지는 기본값) */
@@ -381,6 +516,8 @@ export function acuToProject(r, name = 'ACulvert 가져오기') {
     c.blockCount = bl.length;
     c.blockLen = +(bl[0].len / 1000).toFixed(4);
     if (r.startSta != null && isFinite(r.startSta)) c.startSta = +(r.startSta / 1000).toFixed(4);
+    if (r.rebar) applyRebar(c, r.rebar, r.warnings);
+    else r.warnings.push('주철근 배근은 이 버전(.acu 3752 이전)에서 위치를 모릅니다 — 기본 배근을 썼습니다.');
     p.culverts = [c];
     p.design = JSON.parse(JSON.stringify(DEFAULT_DESIGN));
     const env = p.design.env;
@@ -415,6 +552,8 @@ export function acuToProject(r, name = 'ACulvert 가져오기') {
     // ACulvert 해석 모델 (SAP2000 입력 대조): 우각부 강역 없음, 단부 휨은 절점에서, 지진하중 좌·우 양방향 (EQSWL/EQSWR)
     // 벽 중심선 바깥 하중 무시, 지진시 전 주면 선형 지반스프링 (연직·전단, 상부슬래브 포함)
     p.design.opt = { ...(p.design.opt || {}), rigid: false, eqDir: '양쪽에서 재하', edgeLoad: false, soil2dSeis: 'Spring', eqShearSpring: true, eqTopSpring: true };
+    // 기반면 지반종류가 KDS 17 10 00 (S1~S6) 인 강도설계법 파일: 지진 계산도 KDS 방식 (S = Z·I, Cd, 동적 Ed) — 당진 수문#2 계산서
+    if (env.method !== '한계상태설계법' && /^S[1-6]$/.test(r.site || '')) Object.assign(p.design.opt, { eqKds: true, eqKvDyn: true });
     c.secCheck = { ...(c.secCheck || {}), momentAt: '절점 (골조 교점)' };
     // ACulvert 는 연직토압 할증을 토피로 자동 계산한다
     p.design.live.vAuto = true;
