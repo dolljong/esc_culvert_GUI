@@ -2,23 +2,30 @@
 //
 // 파일 구조: 0x204 바이트 머리말 ("HangilIT ACulvert File Build ... Version 1072")
 //            + [uint32 길이][zlib 블록] 반복 → 이어 붙이면 MFC CArchive 스트림 하나 (LE double, 정렬 없음)
-// 버전: Build 20140327 Version 1072 (항양-창녕 샘플 7개), Build 20250801 Version 3344 (수로암거 4개소)
-//       — 3344 는 헌치 +0x18, 재료 +0x18 밀림 (아래 LAYOUT)
+// 버전: Build 20140327 Version 1072 (항양-창녕 샘플 7개), Build 20250801 Version 3344 (수로암거 4개소),
+//       Build 20260625 Version 3752 (당진 수문#2 3련 Box2M 0901) — 재료 위치가 버전마다 다르다 (아래 LAYOUT)
 // 확인한 항목 (각 계산서 xlsx·DXF 와 대조):
 //   단면 블록: 0xFF×8 다음 double 배열
-//     [0] H 내공높이, [2] 하부슬래브 LT, [3] 상부슬래브 UT, [4] 좌측벽 WL, [5] 우측벽 WR,
+//     [0] H 내공높이, [1] 상부슬래브 UT, [2] 하부슬래브 LT, [4] 좌측벽 WL, [5] 우측벽 WR,
+//     ([3] 은 예전 샘플 15개 모두 [1] 과 같아 UT 로 읽었으나, Box2M 0901 (UT 500, 벽 400) 에서 [3] = 400 → [1] 이 UT)
 //     [7 + 4k] k번째 련 내공폭 B (0 이면 끝), [8 + 4k] k번째 중간벽 두께 C
 //   단면 블록 앞 블록(신축이음) 기록: 0xA0 간격, 마지막 블록이 −0xAC
 //     [끝 Station(mm), 블록 길이(mm), 끝 교차각(°), 이음 간격(mm)] — 시점 기록은 길이 0 (시점 Station·교차각)
 //     (수로암거 STA767: 10128 + 20000×3 + 13481 = 83609, 시점 Station 20000 = 계산서 'STA. 0K+020')
-//   1련: +0xC3C / +0xC4C 좌상 헌치 폭·높이, +0xC9C / +0xCAC 우상 헌치 (1072; 3344 는 +0x18) — 하부 헌치는 없던 샘플만 확인
+//   헌치표: 단면 블록 뒤 첫 [01 00 00 00 FF FF FF FF] 부터 0x30 간격 기록 160개 (세 버전 같음; 1072 p+0xC28, 3344 p+0xC40,
+//     3752 3련 p+0x1A40). 기록 = [표지 8][int 사용][S1][S2][W1][W2] (double, mm) — 폭 S2·높이 W2 만 값이 있었다.
+//     련마다 8개 = 모서리 UL, UR, LL, LR 순서로 2개씩; 한 쌍 중 사용=1 인 쪽이 실제 헌치 (3752 수문2 는 앞, 3767 유출입관로는 뒤).
+//     (1련 UL/UR 은 계산서 대조; 3련 300×300·2련 200×200 은 모든 모서리가 같아 모서리 순서는 미확인)
 //   재료: 스트림의 첫 Es(2,000,000 kgf/cm²) 뒤 +0x58 fck, +0x60 fy, +0x68 접속슬래브 fck, +0x70 fy (1072, kgf/cm² → MPa = /10)
 //         3344: +0x70 fck, +0x78 fy (계산서 35 / 400 MPa 와 일치). 접속슬래브 재료 위치는 모름 (계산서는 본체와 같은 값)
+//         3752 이후: +0x58 fck, +0x60 fy, +0x68 전단철근 fy (수문#2 계산서 35 / 500 / 400 MPa 와 일치), +0x70·+0x78 은 미확인
 //   단위중량표: 첫 Es 뒤 +0x804 (1072) / +0x81C (3344), kgf/m³ 14개
 //     [0] 강재 [3] 철근콘크리트 [4] 도상 [5] 몰탈 [8] 아스팔트 [9] 무근콘크리트 [10] 물 (÷100 → kN/m³; 계산서 24.5·21·22.6·9.8 과 일치)
-//   흙: double −101344.262… 뒤 +0x19 습윤 γ, +0x21 수중 γ (tf/m³, ×10 → kN/m³), +0x29 내부마찰각 φ (°)
+//   흙: 철근 직경표 CString ('H51'·'S51') 다음 CString '없음' 의 길이 바이트 뒤 +0x15 습윤 γ, +0x1D 수중 γ (tf/m³, ×10 → kN/m³),
+//       +0x25 내부마찰각 φ (°). (1072·3344 는 그 앞 double −101344.262… 로도 찾았으나 3752 에는 그 값이 없다)
 //       (수로암거 4개소 1.9/1.0/25°, 1072 샘플 30° — 각 계산서와 일치). 그 뒤 CString 'S2'·'Sd' 가 지반종류
 //   검토단면: CString '단면 A-A' 뒤 [double 위치, 구조계산 토피 mm ×2, int, 부력검토 토피 mm ×2, int 지하수 유무, double 지하수위 (GL 기준 mm)]
+//       토피는 음수일 수 있다 (수문#2: −400 = 상부슬래브 상면이 지반선보다 0.4 m 위)
 //       (1072 부체#3 류는 구조계산 1520 / 부력 815 처럼 다르다. 부력검토 지하수위 위치는 모름 → 구조계산 값을 같이 쓴다)
 //       (토피 1.5/3.0/10.6/13.5 m, STA577 지하수 GL −1.0 m, 1072 샘플 0.633 m — 계산서와 일치)
 //   설계법: 3344 스트림에 '극한한계상태Ⅰ' 하중계수표가 있으면 한계상태설계법
@@ -35,16 +42,22 @@ const MAGIC = 'HangilIT ACulvert';
 
 /** 파일 버전별 위치 (단면 블록 p, 첫 Es 기준) */
 const LAYOUT = {
-    1072: { haunch: [0xc3c, 0xc4c, 0xc9c, 0xcac], mat: { fck: 0x58, fy: 0x60, fckA: 0x68, fyA: 0x70 }, unitW: 0x804 },
-    3344: { haunch: [0xc54, 0xc64, 0xcb4, 0xcc4], mat: { fck: 0x70, fy: 0x78 }, unitW: 0x81c },
+    1072: { mat: { fck: 0x58, fy: 0x60, fckA: 0x68, fyA: 0x70 }, unitW: 0x804 },
+    3344: { mat: { fck: 0x70, fy: 0x78 }, unitW: 0x81c },
+    3752: { mat: { fck: 0x58, fy: 0x60, fvy: 0x68 }, unitW: 0x81c },
 };
-/** 흙 정수 앞의 고정 double (두 버전 모두 같은 값) */
+/** 흙 정수 앞의 고정 double (1072·3344) — 3752 는 '없음' CString 으로 찾는다 */
 const SOIL_ANCHOR = -101344.26201370363;
+/** CString '없음' (CP949, 길이 4) */
+const NONE_TAG = [0x04, 0xbe, 0xf8, 0xc0, 0xbd];
+/** 헌치표 기록 표지 (int 1, int −1) */
+const HAUNCH_MARK = [0x01, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff];
 /** 단위중량표 순서 → design.env 키 */
 const UNIT_W = [[0, 'gSteel'], [3, 'gRC'], [4, 'gBallast'], [5, 'gMortar'], [8, 'gAsphalt'], [9, 'gPlain'], [10, 'gWater']];
 /** 머리말 'Version N' → 위치표 (모르는 버전은 가까운 쪽) */
 function layoutOf(version) {
-    return version != null && version >= 2000 ? LAYOUT[3344] : LAYOUT[1072];
+    if (version == null || version < 2000) return LAYOUT[1072];
+    return version < 3700 ? LAYOUT[3344] : LAYOUT[3752];   // 3344 와 3752 사이 경계는 샘플이 없어 가운데로 둠
 }
 
 /** ArrayBuffer/Uint8Array 가 ACulvert 이진 파일인가 */
@@ -154,6 +167,48 @@ function findSection(d, dv) {
     return -1;
 }
 
+const bytesAt = (d, q, bytes) => bytes.every((b, k) => d[q + k] === b);
+
+/** 흙 습윤 γ 위치: 철근 직경표 끝 CString 'x51' 다음 '없음' + 0x15. 못 찾으면 예전 고정 double + 0x19 */
+function findSoil(d, dv) {
+    for (let q = 4; q + 0x30 <= d.length; q++) {
+        if (d[q] !== 0x04 || !bytesAt(d, q, NONE_TAG)) continue;
+        if (d[q - 4] !== 3 || d[q - 2] !== 0x35 || d[q - 1] !== 0x31) continue;   // 앞 CString 'H51'·'S51'
+        return q + 0x15;
+    }
+    const a = findDouble(d, dv, SOIL_ANCHOR);
+    return a >= 0 ? a + 0x19 : -1;
+}
+
+/**
+ * 헌치표 → 련별 [{ UL:[S,W], UR, LL, LR }] | null
+ * 단면 블록 p 뒤 0xB00~0x3000 에서 첫 표지부터 0x30 간격 기록 (련 n 개면 8n 개 필요)
+ */
+function parseHaunch(d, dv, f64, p, n) {
+    let q = -1;
+    for (let k = p + 0xb00; k + 8 <= Math.min(d.length, p + 0x3000); k++) if (bytesAt(d, k, HAUNCH_MARK)) { q = k; break; }
+    if (q < 0) return null;
+    for (let i = 0; i < 8 * n; i++) if (!bytesAt(d, q + 0x30 * i, HAUNCH_MARK)) return null;
+    const mmv = (x) => (isFinite(x) && x >= 0 && x <= 3000 && Math.abs(x % 1) < 1e-9 ? x : null);
+    const rec = (i) => {
+        const o = q + 0x30 * i;
+        const use = dv.getInt32(o + 8, true);
+        return { use, S: mmv(f64(o + 20)), W: mmv(f64(o + 36)) };
+    };
+    const out = [];
+    for (let c = 0; c < n; c++) {
+        const h = {};
+        for (const [j, k] of ['UL', 'UR', 'LL', 'LR'].entries()) {
+            const a = rec(8 * c + 2 * j), b = rec(8 * c + 2 * j + 1);
+            if ([a, b].some(r => !(r.use === 0 || r.use === 1) || r.S == null || r.W == null)) return null;
+            const r = a.use === 1 ? a : b.use === 1 ? b : null;
+            h[k] = r ? [r.S, r.W] : [0, 0];
+        }
+        out.push(h);
+    }
+    return out;
+}
+
 function findDouble(d, dv, v, from = 0) {
     for (let p = from; p + 8 <= d.length; p++) if (dv.getFloat64(p, true) === v) return p;
     return -1;
@@ -162,7 +217,7 @@ function findDouble(d, dv, v, from = 0) {
 /**
  * 스트림 → 확인된 입력값.
  * 반환: { H, LT, UT, WL, WR, B:[], C:[], length, blocks:[{len,angE,gap}], startSta, angS, angE,
- *         haunch:{UL,UR}|null, fck, fy, fckA, fyA, method, warnings:[] }
+ *         haunch:[{UL:[S,W],UR,LL,LR}]|null (련별), fck, fy, fvy, fckA, fyA, method, warnings:[] }
  */
 export function parseAcuStream(d, version = null) {
     const lay = layoutOf(version);
@@ -172,7 +227,7 @@ export function parseAcuStream(d, version = null) {
     const p = findSection(d, dv);
     if (p < 0) throw new Error('단면 제원 블록을 찾지 못했습니다 (지원하지 않는 ACulvert 버전일 수 있습니다).');
     const v = (i) => f64(p + 8 + 8 * i);
-    const out = { H: v(0), LT: v(2), UT: v(3), WL: v(4), WR: v(5), B: [], C: [], warnings };
+    const out = { H: v(0), UT: v(1), LT: v(2), WL: v(4), WR: v(5), B: [], C: [], warnings };
     for (let k = 0; k < 10; k++) {
         const b = v(7 + 4 * k);
         if (!nice(b)) break;
@@ -201,21 +256,17 @@ export function parseAcuStream(d, version = null) {
         out.angE = angOk(aE) ? aE : out.angS;
         warnings.push('블록 구성을 읽지 못해 블록 하나로 두었습니다.');
     }
-    // 헌치 (1련만 확인됨)
-    out.haunch = null;
-    if (out.B.length === 1) {
-        // 0 이거나 1 이상 정수 mm (비정규 실수 2.6e-314 같은 쓰레기 값 거름)
-        const hv = (o) => { const x = f64(p + o); return isFinite(x) && (x === 0 || (x >= 1 && x <= 2000)) && Math.abs(x % 1) < 1e-9 ? x : null; };
-        const [a, b, c2, e] = lay.haunch;
-        const UL = [hv(a), hv(b)], UR = [hv(c2), hv(e)];
-        if (UL.every(x => x != null) && UR.every(x => x != null)) out.haunch = { UL, UR };
-        else warnings.push('헌치 제원을 읽지 못했습니다.');
-    } else warnings.push(`${out.B.length}련 암거의 헌치 위치는 아직 확인하지 못해 헌치를 넣지 않았습니다.`);
+    // 헌치표: 련마다 모서리 UL, UR, LL, LR × 기록 2개 (사용=1 인 쪽)
+    out.haunch = parseHaunch(d, dv, f64, p, out.B.length);
+    if (!out.haunch) warnings.push('헌치 제원을 읽지 못해 헌치를 넣지 않았습니다.');
+    else if (out.B.length > 1 && out.haunch.some(h => h.UL[0] > 0 || h.LL[0] > 0)) warnings.push('다련 암거 헌치의 모서리 순서(UL·UR·LL·LR)는 모든 모서리가 같은 샘플로만 확인했습니다. 단면 제원에서 확인하세요.');
     // 재료 (kgf/cm²)
     const es = findDouble(d, dv, 2000000);
     const mat = (o, lo, hi) => { const x = f64(es + o); return es >= 0 && isFinite(x) && x >= lo && x <= hi ? x / 10 : null; };
     const M = lay.mat;
     out.fck = mat(M.fck, 150, 1000); out.fy = mat(M.fy, 2000, 7000);
+    out.fvy = M.fvy != null ? mat(M.fvy, 2000, 7000) : null;
+    if (out.fvy != null && out.fy != null && out.fvy !== out.fy) warnings.push(`원본은 전단철근 fy = ${out.fvy} MPa (주철근 ${out.fy} MPa) 입니다. 이 프로그램은 전단철근에도 주철근 fy 를 씁니다.`);
     out.fckA = M.fckA != null ? mat(M.fckA, 150, 1000) : null;
     out.fyA = M.fyA != null ? mat(M.fyA, 2000, 7000) : null;
     if (out.fck == null || out.fy == null) warnings.push('재료 강도를 읽지 못해 기본값을 썼습니다.');
@@ -230,9 +281,9 @@ export function parseAcuStream(d, version = null) {
         else warnings.push('재료 단위중량을 읽지 못해 기본값을 썼습니다.');
     }
     // 흙 (tf/m³ → kN/m³, φ °) 과 지반종류
-    const sa = findDouble(d, dv, SOIL_ANCHOR);
+    const sa = findSoil(d, dv);
     if (sa >= 0) {
-        const g = f64(sa + 0x19), gs = f64(sa + 0x21), phi = f64(sa + 0x29);
+        const g = f64(sa), gs = f64(sa + 8), phi = f64(sa + 0x10);
         if (g > 1 && g < 2.6 && gs > 0.3 && gs < 1.6 && phi >= 10 && phi <= 50) out.soil = { g: +(g * 10).toFixed(2), gSub: +(gs * 10).toFixed(2), phi };
         for (let q = sa; q < Math.min(d.length - 3, sa + 0x800); q++) {
             if (d[q] === 2 && d[q + 1] === 0x53 && /[1-6a-f]/.test(String.fromCharCode(d[q + 2]))) { out.site = 'S' + String.fromCharCode(d[q + 2]); break; }
@@ -281,7 +332,7 @@ export function parseAcuStream(d, version = null) {
         if (L < 4 || L > 30 || d[q + 1] !== 0xb4 || d[q + 2] !== 0xdc || d[q + 3] !== 0xb8 || d[q + 4] !== 0xe9) continue;
         const o = q + 1 + L;
         const c1 = f64(o + 8), c2 = f64(o + 16), c3 = f64(o + 28), c4 = f64(o + 36);
-        const ok = (x) => isFinite(x) && x >= 0 && x <= 100000;
+        const ok = (x) => isFinite(x) && x >= -20000 && x <= 100000;   // 음수 = 구조물 상면이 지반선 위
         if (!(ok(c1) && ok(c3) && c1 === c2 && c3 === c4)) continue;
         const gwOn = dv.getInt32(o + 44, true) === 1;
         const gwl = f64(o + 48);
@@ -307,9 +358,9 @@ export function acuToProject(r, name = 'ACulvert 가져오기') {
     s.walls = r.C.map(C => ({ type: '연속벽체', C }));
     const hn = (S, W, use) => ({ ...defaultHaunch('삼각형'), use, S1: 0, W1: 0, S2: S, W2: W, S3: 0, W3: 0 });
     if (r.haunch) {
-        const [ULs, ULw] = r.haunch.UL, [URs, URw] = r.haunch.UR;
         s.haunchAll = false;
-        s.haunch = [{ UL: hn(ULs, ULw, ULs > 0 && ULw > 0), UR: hn(URs, URw, URs > 0 && URw > 0), LL: hn(0, 0, false), LR: hn(0, 0, false) }];
+        const corner = ([S, W]) => hn(S, W, S > 0 && W > 0);
+        s.haunch = r.haunch.map(h => ({ UL: corner(h.UL), UR: corner(h.UR), LL: corner(h.LL), LR: corner(h.LR) }));
     } else {
         s.haunchAll = false;
         s.haunch = r.B.map(() => ({ UL: hn(0, 0, false), UR: hn(0, 0, false), LL: hn(0, 0, false), LR: hn(0, 0, false) }));

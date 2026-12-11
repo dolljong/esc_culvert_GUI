@@ -10,6 +10,8 @@ const { importAcu } = await import(pathToFileURL(path.join(root, 'js/calc/acuImp
 const { blocks } = await import(pathToFileURL(path.join(root, 'js/core/model.js')).href);
 
 const S = 'aculvert/수로암거설계자료/02.암거계산서/02.수로암거/INPUT';
+// 당진 수문#2 (3련 5.3×6.0, Version 3752/3767) — 저장소 밖 프로젝트 폴더. 기댓값: 수문#2 권양대구간·유입관로 계산서(0908·0909)
+const DJ = 'C:/project/261211_PC암거검토/02 계산서최종/Aculvert data';
 const B3 = 'aculvert/항양-창녕 9공구 수로암거 설계자료/01 부체도로#3 STA.0+098.709/부체#3 STA.0+090.451_구조계산.acu';
 const cases = [
     { f: `${S}/0+371.42/수로암거(STA371).acu`, H: 2000, UT: 300, LT: 400, len: [12.1, 12.1], ang: [90, 90], hn: 300, fck: 35, fy: 400, method: '한계상태설계법', cv: [3000, 3000, false], soil: [19, 10, 25], w: [24.5, 21, 22.6, 9.8], geo: [5300, 15], bed: 30000, nu: 0.45, site: 'S2' },
@@ -18,12 +20,16 @@ const cases = [
     { f: `${S}/0+237.61/수로암거(STA237).acu`, H: 2000, UT: 300, LT: 400, len: [19.5], ang: [90, 90], hn: 300, fck: 35, fy: 400, method: '한계상태설계법', cv: [1500, 1500, false], soil: [19, 10, 25], w: [24.5, 21, 22.6, 9.8], geo: [3800, 15], bed: 30000, nu: 0.45, site: 'S2' },
     { f: B3, H: 3000, UT: 300, LT: 350, len: [12.549], ang: [84.468, 84.468], hn: 200, fck: 27, fy: 500, method: '강도설계법', cv: [1520, 815, false], soil: [20, 10, 30], w: [24.5, 21.5, 22.5, 10] },
     { f: 'aculvert/항양-창녕 9공구 수로암거 설계자료/03 지방도 907호선 STA.1+000/지방도 907호선 STA.1+000_암거구조계산.acu', cv: [690, 510, true, -1000], soil: [19, 10, 30] },
+    // 상부슬래브 500 ≠ 벽 400 (단면 [1] = UT), 3련 헌치 300×300 ×12, 재료 fck 35 / fy 500 / 전단 400, 토피 −0.4 m (상면이 지반 위), GL −1.0
+    { f: `${DJ}/02 수문2/Box2M 0901.acu`, H: 6000, UT: 500, LT: 500, WL: 400, B: [5300, 5300, 5300], C: [400, 400], len: [10], ang: [90, 90], hn: 300, hAll: [3, 300], fck: 35, fy: 500, fvy: 400, method: '강도설계법', cv: [-400, -400, true, -1000], soil: [19, 10, 30], w: [24.5, 21, 23, 10], site: 'S1' },
+    // 2련 헌치 200×200 ×8 (기록 쌍의 뒤쪽이 사용) — 단면 H 는 계산서(2.0)와 다른 이전 파일이라 재료·헌치·흙만 본다
+    { f: `${DJ}/01 유출입관로/유출입관로(0812).acu`, hAll: [2, 200], fck: 35, fy: 400, soil: [19, 10, 30], site: 'S1' },
 ];
 
 let fail = 0, run = 0;
 const near = (a, b) => Math.abs(a - b) < 1e-6;
 for (const t of cases) {
-    const fp = path.join(root, t.f);
+    const fp = path.resolve(root, t.f);
     if (!fs.existsSync(fp)) { console.log('건너뜀 (파일 없음):', t.f); continue; }
     run++;
     const { project, fields: r } = await importAcu(fs.readFileSync(fp), 'x', (u) => zlib.inflateSync(u));
@@ -49,11 +55,23 @@ for (const t of cases) {
         const tot = Object.values(cn).reduce((a, z) => a + Object.values(z).reduce((x, y) => x + y, 0), 0);
         if (tot !== 107 || cn.straight[1] !== 50 || cn.straight[2] !== 47 || cn.start[1] + cn.start[2] !== 5) errs.push(`평면 위치 ${JSON.stringify(cn)}`);
     }
-    if (t.H == null) { console.log(errs.length ? 'FAIL' : 'ok  ', path.basename(t.f), errs.join('; ')); if (errs.length) fail++; continue; }
+    // 헌치표: 련 수 × 4 모서리가 모두 같은 값
+    if (t.hAll) {
+        const [n, v] = t.hAll;
+        const all = (r.haunch || []).flatMap(h => [h.UL, h.UR, h.LL, h.LR]);
+        if (r.haunch?.length !== n || all.some(x => x[0] !== v || x[1] !== v)) errs.push(`헌치표 ${JSON.stringify(r.haunch)}`);
+        const sh = c.section.haunch;
+        if (sh.length !== n || sh.some(h => ['UL', 'UR', 'LL', 'LR'].some(k => !h[k].use || h[k].S2 !== v || h[k].W2 !== v))) errs.push('단면 헌치 반영');
+    }
+    if (t.fvy != null && r.fvy !== t.fvy) errs.push(`전단철근 fy ${r.fvy}`);
+    if (t.WL != null && (r.WL !== t.WL || r.WR !== t.WL)) errs.push(`벽 ${r.WL}/${r.WR}`);
+    if (t.B && (r.B.join() !== t.B.join() || r.C.join() !== t.C.join())) errs.push(`련 ${r.B}/${r.C}`);
+    if (t.H == null) {
+        if (t.fck != null && (r.fck !== t.fck || r.fy !== t.fy)) errs.push(`재료 ${r.fck}/${r.fy}`); console.log(errs.length ? 'FAIL' : 'ok  ', path.basename(t.f), errs.join('; ')); if (errs.length) fail++; continue; }
     if (r.H !== t.H || r.UT !== t.UT || r.LT !== t.LT) errs.push(`단면 ${r.H}/${r.UT}/${r.LT}`);
     if (bl.length !== t.len.length || bl.some((x, i) => !near(x, t.len[i]))) errs.push(`블록 ${bl.join(',')}`);
     if (!near(r.angS, t.ang[0]) || !near(r.angE, t.ang[1])) errs.push(`교차각 ${r.angS}/${r.angE}`);
-    if (!r.haunch || r.haunch.UL[0] !== t.hn || r.haunch.UR[1] !== t.hn) errs.push(`헌치 ${JSON.stringify(r.haunch)}`);
+    if (!r.haunch || r.haunch[0].UL[0] !== t.hn || r.haunch[0].UR[1] !== t.hn) errs.push(`헌치 ${JSON.stringify(r.haunch)}`);
     if (r.fck !== t.fck || r.fy !== t.fy) errs.push(`재료 ${r.fck}/${r.fy}`);
     if (r.method !== t.method) errs.push(`설계법 ${r.method}`);
     console.log(errs.length ? 'FAIL' : 'ok  ', path.basename(t.f), errs.join('; '));
